@@ -135,12 +135,10 @@ A role that deploys a stack of its own, such as `zapotocnylubos.pangolin`, rende
 deploy to this role. It gets the same secrets, dump, health wait, port rule and drift check:
 
 ```yaml
-- name: Deploy the stack
-  ansible.builtin.include_role:
-    name: zapotocnylubos.compose_app
-    tasks_from: deploy
-  vars:
-    compose_app_stack:
+# Resolved first: values handed to another role are evaluated there, where role_path and template lookups are its own.
+- name: Render what the stack is deployed with
+  ansible.builtin.set_fact:
+    my_stack:
       name: pangolin
       compose: "{{ role_path }}/templates/compose.yml.j2"
       dir: /srv/pangolin
@@ -149,6 +147,14 @@ deploy to this role. It gets the same secrets, dump, health wait, port rule and 
       public:
         - gerbil
       recreate: "{{ 'always' if my_config_files is changed else 'auto' }}"
+  no_log: true
+
+- name: Deploy the stack
+  ansible.builtin.include_role:
+    name: zapotocnylubos.compose_app
+    tasks_from: deploy
+  vars:
+    compose_app_stack: "{{ my_stack }}"
 ```
 
 Such a stack has no marker and is never removed by `compose_app_stacks`. `recreate` is `always` when files the calling
