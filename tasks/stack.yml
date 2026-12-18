@@ -137,6 +137,16 @@
   check_mode: false
   when: not (ansible_check_mode and compose_app_file is changed)
 
+- name: Check the compose file's name, {{ compose_app_stack.name }}
+  ansible.builtin.assert:
+    that:
+      - (compose_app_config.stdout | from_json).name == compose_app_stack.name
+    fail_msg: >-
+      The compose file of {{ compose_app_stack.name }} names its project
+      {{ (compose_app_config.stdout | from_json).name }}; it must be {{ compose_app_stack.name }}, the stack's directory.
+    quiet: true
+  when: compose_app_config is not skipped
+
 # The one rule checked at deploy: a bare "5432:5432" publishes a database past the host's firewall. Only the proxy,
 # by name or by image, publishes on every address (C15).
 - name: Check the published ports of {{ compose_app_stack.name }}
@@ -159,11 +169,10 @@
       {{ found }}
   ansible.builtin.assert:
     that:
-      - (compose_app_config.stdout | from_json).name == compose_app_stack.name
       - exposed | length == 0
     fail_msg: >-
-      In {{ compose_app_stack.name }}: the compose file's name must be {{ compose_app_stack.name }}, and only the proxy
-      publishes on every address. Bind {{ exposed | join(', ') }} to an address, such as 127.0.0.1:5432:5432.
+      In {{ compose_app_stack.name }}, only the proxy publishes on every address. Bind {{ exposed | join(', ') }} to an
+      address, such as 127.0.0.1:5432:5432.
     quiet: true
   when: compose_app_config is not skipped
 
