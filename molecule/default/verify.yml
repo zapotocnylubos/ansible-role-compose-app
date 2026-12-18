@@ -10,9 +10,9 @@
       ansible.builtin.shell: >-
         set -o pipefail;
         {{ compose }} ps --all --format '{{ '{{' }}.Service{{ '}}' }} {{ '{{' }}.State{{ '}}' }} {{ '{{' }}.Health{{ '}}' }}' | sort;
-        {{ compose }} exec -T proxy cat /run/secrets/api_key; echo;
-        {{ compose }} exec -T proxy id -u;
-        {{ compose }} exec -T database cat /data/migrated
+        {{ compose }} exec -T proxy /busybox cat /run/secrets/api_key; echo;
+        {{ compose }} exec -T proxy /busybox id -u;
+        {{ compose }} exec -T database /busybox cat /data/migrated
       args:
         executable: /bin/bash
       register: verify_stack
@@ -60,7 +60,7 @@
 
     - name: Read the secret and the file after the rotation
       ansible.builtin.shell: >-
-        {{ compose }} exec -T proxy cat /run/secrets/api_key; echo;
+        {{ compose }} exec -T proxy /busybox cat /run/secrets/api_key; echo;
         test -e /srv/shop/www/stale.html && echo stale-stays || echo stale-gone
       register: verify_rotated
       changed_when: false
@@ -74,7 +74,7 @@
 
     # A new image tag takes a dump first, then the stack runs the new image; going back is the same with the old tag.
     - name: Change the data, so the dump can be told apart
-      ansible.builtin.command: "{{ compose }} exec -T database sh -c 'echo changed > /data/db.txt'"
+      ansible.builtin.command: "{{ compose }} exec -T database /busybox sh -c 'echo changed > /data/db.txt'"
       changed_when: true
 
     - name: Deploy a new image, and roll back, twice
@@ -96,7 +96,7 @@
         zstd -dc "$(ls -1t /var/backups/compose-app/shop/*.zst | head -1)";
         stat -c '%a' /var/backups/compose-app/shop "$(ls -1t /var/backups/compose-app/shop/*.zst | head -1)";
         {{ compose }} images --format '{{ '{{' }}.Tag{{ '}}' }}' | sort -u;
-        {{ compose }} exec -T database cat /data/db.txt
+        {{ compose }} exec -T database /busybox cat /data/db.txt
       args:
         executable: /bin/bash
       register: verify_dumps
