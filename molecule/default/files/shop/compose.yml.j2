@@ -112,6 +112,10 @@ services:
 volumes:
   data:
 
+networks:
+  default:
+    name: shop
+
 secrets:
   api_key:
     file: /etc/compose-app/shop/api_key
