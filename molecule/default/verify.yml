@@ -115,6 +115,10 @@
         fail_msg: "{{ verify_dumps.stdout_lines }}"
         quiet: true
 
+    - name: Apply the inventory's own values again
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
 - name: Verify drift detection
   hosts: hosts_under_test
   become: true

@@ -238,7 +238,8 @@
         recreate: "{{ 'always' if compose_app_mounts_changed | bool else 'auto' }}"
         services: "{{ omit if (compose_app_file is changed or compose_app_mounts_changed | bool) else compose_app_services }}"
         dependencies: "{{ compose_app_file is changed or compose_app_mounts_changed | bool }}"
-        wait: true
+        # A dry run starts nothing, so in check mode there is nothing to wait for.
+        wait: "{{ not ansible_check_mode }}"
         wait_timeout: "{{ compose_app_stack.wait_timeout | default(300) }}"
       when: not (ansible_check_mode and compose_app_file is changed)
   rescue:
