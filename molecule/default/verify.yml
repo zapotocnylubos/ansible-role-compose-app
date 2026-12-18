@@ -95,7 +95,7 @@
         ls -1 /var/backups/compose-app/shop | wc -l;
         zstd -dc "$(ls -1t /var/backups/compose-app/shop/*.zst | head -1)";
         stat -c '%a' /var/backups/compose-app/shop "$(ls -1t /var/backups/compose-app/shop/*.zst | head -1)";
-        {{ compose }} images --format '{{ '{{' }}.Tag{{ '}}' }}' | sort -u;
+        {{ compose }} ps --format '{{ '{{' }}.Image{{ '}}' }}' | sed 's/.*://' | sort -u;
         {{ compose }} exec -T database /busybox cat /data/db.txt
       args:
         executable: /bin/bash
