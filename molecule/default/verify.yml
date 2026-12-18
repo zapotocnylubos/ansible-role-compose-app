@@ -1,0 +1,288 @@
+---
+- name: Verify a deployed stack
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  vars:
+    compose: docker compose --project-name shop
+  tasks:
+    - name: Read the stack
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        {{ compose }} ps --all --format '{{ '{{' }}.Service{{ '}}' }} {{ '{{' }}.State{{ '}}' }} {{ '{{' }}.Health{{ '}}' }}' | sort;
+        {{ compose }} exec -T proxy cat /run/secrets/api_key; echo;
+        {{ compose }} exec -T proxy id -u;
+        {{ compose }} exec -T database cat /data/migrated
+      args:
+        executable: /bin/bash
+      register: verify_stack
+      changed_when: false
+
+    - name: Read the secret as an unprivileged host user
+      ansible.builtin.command: setpriv --reuid=65534 --regid=65534 --clear-groups cat /etc/compose-app/shop/api_key
+      register: verify_secret_host
+      changed_when: false
+      failed_when: false
+
+    - name: Read the page through the proxy
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8081/index.html
+        return_content: true
+      register: verify_page
+
+    - name: Check the stack
+      ansible.builtin.assert:
+        that:
+          - "'proxy running healthy' in verify_stack.stdout_lines"
+          - "'database running healthy' in verify_stack.stdout_lines"
+          - "'migrate exited ' in verify_stack.stdout_lines or 'migrate exited' in verify_stack.stdout_lines"
+          - "'key-one' in verify_stack.stdout_lines"
+          # The secret reaches a container running as another user, and nobody on the host.
+          - "'1234' in verify_stack.stdout_lines"
+          - "'migrated' in verify_stack.stdout_lines"
+          - verify_secret_host.rc != 0
+          - verify_page.content is search('<h1>shop</h1>')
+        fail_msg: "{{ verify_stack.stdout_lines }}"
+        quiet: true
+
+    # A file the project removed, here one added by hand, does not stay mounted; a rotated secret reaches the container.
+    - name: Add a file by hand
+      ansible.builtin.copy:
+        content: stale
+        dest: /srv/shop/www/stale.html
+        mode: "0644"
+
+    - name: Rotate the secret
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        shop_api_key: key-two
+
+    - name: Read the secret and the file after the rotation
+      ansible.builtin.shell: >-
+        {{ compose }} exec -T proxy cat /run/secrets/api_key; echo;
+        test -e /srv/shop/www/stale.html && echo stale-stays || echo stale-gone
+      register: verify_rotated
+      changed_when: false
+
+    - name: Check the rotation
+      ansible.builtin.assert:
+        that:
+          - verify_rotated.stdout_lines == ['key-two', 'stale-gone']
+        fail_msg: "{{ verify_rotated.stdout_lines }}"
+        quiet: true
+
+    # A new image tag takes a dump first, then the stack runs the new image; going back is the same with the old tag.
+    - name: Change the data, so the dump can be told apart
+      ansible.builtin.command: "{{ compose }} exec -T database sh -c 'echo changed > /data/db.txt'"
+      changed_when: true
+
+    - name: Deploy a new image, and roll back, twice
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        shop_api_key: key-two
+        shop_tag: "{{ item }}"
+      loop:
+        - "1.1"
+        - "1.0"
+        - "1.1"
+        - "1.0"
+
+    - name: Read the dumps and the images
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        ls -1 /var/backups/compose-app/shop | wc -l;
+        zstd -dc "$(ls -1t /var/backups/compose-app/shop/*.zst | head -1)";
+        stat -c '%a' /var/backups/compose-app/shop "$(ls -1t /var/backups/compose-app/shop/*.zst | head -1)";
+        {{ compose }} images --format '{{ '{{' }}.Tag{{ '}}' }}' | sort -u;
+        {{ compose }} exec -T database cat /data/db.txt
+      args:
+        executable: /bin/bash
+      register: verify_dumps
+      changed_when: false
+
+    - name: Check the dumps and the rollback
+      ansible.builtin.assert:
+        that:
+          # Four deploys of a running stack, the newest three dumps kept.
+          - verify_dumps.stdout_lines[0] == '3'
+          - verify_dumps.stdout_lines[1] == 'changed'
+          - verify_dumps.stdout_lines[2:4] == ['700', '600']
+          - verify_dumps.stdout_lines[4] == '1.0'
+          # The volume's data survived every change of image.
+          - verify_dumps.stdout_lines[5] == 'changed'
+        fail_msg: "{{ verify_dumps.stdout_lines }}"
+        quiet: true
+
+- name: Verify drift detection
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  environment:
+    ANSIBLE_FORCE_COLOR: "false"
+    ANSIBLE_NOCOLOR: "true"
+  vars:
+    scenario: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
+    playbook: >-
+      ansible-playbook --inventory {{ scenario }}/inventory.yml {{ scenario }}/converge.yml --check
+      --limit {{ inventory_hostname }}
+  tasks:
+    - name: Run the converge in check mode
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "{{ playbook }}"
+      register: verify_clean
+      changed_when: false
+
+    - name: Stop a service by hand
+      ansible.builtin.command: docker compose --project-name shop stop proxy
+      changed_when: true
+
+    - name: Run the converge in check mode again
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "{{ playbook }}"
+      register: verify_drift
+      changed_when: false
+
+    - name: Check that only the stopped service shows
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_clean.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=0 ')
+          - >-
+            verify_drift.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=[1-9]')
+        fail_msg: "{{ verify_clean.stdout_lines[-12:] + verify_drift.stdout_lines[-12:] }}"
+        quiet: true
+
+    - name: Bring it back
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
+- name: Verify the refusals
+  hosts: trixie
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Deploy a stack that publishes a non-proxy service on every address
+      block:
+        - name: Apply the role with the bad stack
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            compose_app_stacks:
+              - name: bad
+                compose: files/bad/compose.yml.j2
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed the bad stack
+      rescue:
+        - name: Check the refusal
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('Bind api \(9000:80\) to an address')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+
+    - name: Deploy a stack that never becomes healthy
+      block:
+        - name: Apply the role with the sick stack
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            compose_app_stacks:
+              - name: sick
+                compose: files/sick/compose.yml.j2
+                wait_timeout: 30
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role reported the sick stack healthy
+      rescue:
+        - name: Check the failure and its logs
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('sick did not become healthy')
+              - ansible_failed_result.msg is search('sick-service-log-line')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+
+    # Those runs listed only bad or sick, so shop, still running, would have been removed: they must not have got
+    # that far for bad; for sick, removal comes after the deploy, which failed.
+    - name: Read whether shop still runs
+      ansible.builtin.command: docker compose --project-name shop ps --quiet proxy
+      register: verify_shop_alive
+      changed_when: false
+
+    - name: Check that shop still runs
+      ansible.builtin.assert:
+        that:
+          - verify_shop_alive.stdout | length > 0
+        quiet: true
+
+    - name: Apply an empty list on a host with stacks
+      block:
+        - name: Apply the role with no stacks
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            compose_app_stacks: []
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role removed every stack
+      rescue:
+        - name: Check the refusal
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('compose_app_stacks is empty on a host running')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+
+- name: Verify removing a stack, and logging out
+  hosts: noble
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Leave data in the stack's directory, as a bind mount would
+      ansible.builtin.copy:
+        content: uploads
+        dest: /srv/shop/uploads.txt
+        mode: "0644"
+
+    # Another stack listed, shop not: shop is removed. No registry listed: the role logs out.
+    - name: Apply the role without shop and without the registry
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        compose_app_registries: []
+        compose_app_stacks:
+          - name: other
+            compose: files/other/compose.yml.j2
+
+    - name: Read what is left of shop
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        docker compose --project-name shop ps --all --quiet | wc -l;
+        ls -A /srv/shop | sort | tr '\n' ' '; echo;
+        test -e /etc/compose-app/shop && echo secrets-stay || echo secrets-gone;
+        docker volume ls --quiet --filter name=shop_data;
+        grep -c '{{ registry }}' /root/.docker/config.json || true
+      args:
+        executable: /bin/bash
+      register: verify_removed
+      changed_when: false
+
+    - name: Check the removal and the logout
+      ansible.builtin.assert:
+        that:
+          - verify_removed.stdout_lines[0] == '0'
+          # The data and the copied directory stay; the compose file and the marker go.
+          - verify_removed.stdout_lines[1] | trim == 'uploads.txt www'
+          - verify_removed.stdout_lines[2] == 'secrets-gone'
+          - verify_removed.stdout_lines[3] == 'shop_data'
+          - verify_removed.stdout_lines[4] == '0'
+        fail_msg: "{{ verify_removed.stdout_lines }}"
+        quiet: true

@@ -1,0 +1,100 @@
+name: shop
+
+services:
+  # The proxy, the one service that publishes on every address; it runs as another user and reads a secret.
+  proxy:
+    image: {{ registry }}/molecule/busybox:{{ shop_tag | default('1.0') }}
+    restart: unless-stopped
+    user: "1234"
+    command:
+      - httpd
+      - -f
+      - -p
+      - "8080"
+      - -h
+      - /srv/www
+    ports:
+      - 8081:8080
+    volumes:
+      - ./www:/srv/www:ro
+    secrets:
+      - api_key
+    healthcheck:
+      test:
+        - CMD
+        - /busybox
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:8080/index.html
+      interval: 2s
+      retries: 15
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      database:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # A job that runs once and exits.
+  migrate:
+    image: {{ registry }}/molecule/busybox:{{ shop_tag | default('1.0') }}
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - echo migrated > /data/migrated
+    volumes:
+      - data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # Keeps its data in a volume, which the dump prints.
+  database:
+    image: {{ registry }}/molecule/busybox:{{ shop_tag | default('1.0') }}
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - test -f /data/db.txt || echo initial > /data/db.txt; exec sleep 1000000
+    ports:
+      - 127.0.0.1:5432:5432
+    volumes:
+      - data:/data
+    healthcheck:
+      test:
+        - CMD
+        - test
+        - -f
+        - /data/db.txt
+      interval: 2s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  data:
+
+secrets:
+  api_key:
+    file: /etc/compose-app/shop/api_key

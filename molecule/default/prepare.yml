@@ -1,0 +1,32 @@
+---
+- name: Install Docker
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Apply the docker role
+      ansible.builtin.include_role:
+        name: zapotocnylubos.docker
+
+- name: Push the test images to the registry
+  hosts: trixie
+  become: true
+  gather_facts: false
+  tasks:
+    # From the host's own busybox, so nothing is pulled from Docker Hub. Two tags, for an upgrade and a rollback.
+    - name: Build and push a busybox image
+      ansible.builtin.shell: |
+        set -eo pipefail
+        apt-get install -y -qq busybox-static >/dev/null
+        dir=$(mktemp -d)
+        cp /bin/busybox "$dir/busybox"
+        tar -C "$dir" -c . | docker import -c 'ENTRYPOINT ["/busybox"]' - {{ registry }}/molecule/busybox:1.0
+        docker tag {{ registry }}/molecule/busybox:1.0 {{ registry }}/molecule/busybox:1.1
+        echo {{ registry_password }} | docker login --username molecule --password-stdin {{ registry }}
+        docker push --quiet {{ registry }}/molecule/busybox:1.0
+        docker push --quiet {{ registry }}/molecule/busybox:1.1
+        docker logout {{ registry }}
+        docker image rm {{ registry }}/molecule/busybox:1.0 {{ registry }}/molecule/busybox:1.1
+      args:
+        executable: /bin/bash
+      changed_when: true

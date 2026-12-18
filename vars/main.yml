@@ -1,0 +1,15 @@
+---
+# Where secrets, dumps and registry logins live. Projects name the secrets' path in their compose files, so it never
+# changes.
+_compose_app_secrets_dir: /etc/compose-app
+_compose_app_dumps_dir: /var/backups/compose-app
+_compose_app_dumps_keep: 3
+_compose_app_name_pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
+_compose_app_stack_keys:
+  - name
+  - compose
+  - files
+  - secrets
+  - dump
+  - wait_timeout
+_compose_app_names: "{{ compose_app_stacks | map(attribute='name') | list }}"

@@ -1,0 +1,35 @@
+---
+# Debian 13 and Ubuntu 24.04 hosts, each a container booted with systemd and running Docker inside, and a registry
+# that wants a password, on a network of their own. Docker inside a container needs real Docker underneath.
+dependency:
+  name: galaxy
+  options:
+    requirements-file: requirements.yml
+ansible:
+  cfg:
+    defaults:
+      interpreter_python: /usr/bin/python3
+  executor:
+    backend: ansible-playbook
+    args:
+      ansible_playbook:
+        - --diff
+        - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/inventory.yml
+  playbooks:
+    create: create.yml
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+    destroy: destroy.yml
+
+scenario:
+  name: default
+  test_sequence:
+    - dependency
+    - destroy
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

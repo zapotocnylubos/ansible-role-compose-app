@@ -1,0 +1,14 @@
+name: bad
+
+services:
+  # Not the proxy, yet published on every address.
+  api:
+    image: {{ registry }}/molecule/busybox:1.0
+    restart: unless-stopped
+    command:
+      - httpd
+      - -f
+      - -p
+      - "80"
+    ports:
+      - 0.0.0.0:9000:80

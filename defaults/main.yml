@@ -1,0 +1,20 @@
+---
+# The Compose stacks on this host. A stack dropped from the list is stopped and its compose file removed; its volumes
+# and the data in its directory stay.
+#   - name: shop                          # project name, and the directory <compose_app_dir>/shop
+#     compose: files/shop/compose.yml.j2  # on the controller, rendered as a template
+#     files:                              # controller directories copied into the stack's directory, for bind mounts
+#       - files/shop/caddy
+#     secrets:                            # files the compose file mounts from /etc/compose-app/shop/<name>
+#       database_password: "{{ vault_shop_database_password }}"
+#     dump: docker compose exec -T database pg_dump -U shop shop  # taken before a deploy changes the stack
+#     wait_timeout: 300                   # seconds for every service to become healthy
+compose_app_stacks: []
+
+# Registries to pull private images from.
+#   - host: ghcr.io
+#     username: deploy
+#     password: "{{ vault_ghcr_token }}"
+compose_app_registries: []
+
+compose_app_dir: /srv

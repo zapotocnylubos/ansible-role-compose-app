@@ -1,0 +1,243 @@
+---
+# Controller paths are relative to the playbook, or absolute.
+- name: Note where the stack lives, {{ compose_app_stack.name }}
+  ansible.builtin.set_fact:
+    compose_app_project: "{{ compose_app_dir }}/{{ compose_app_stack.name }}"
+    compose_app_secrets: "{{ _compose_app_secrets_dir }}/{{ compose_app_stack.name }}"
+    compose_app_compose_src: >-
+      {{ compose_app_stack.compose if compose_app_stack.compose is abs else playbook_dir ~ '/' ~ compose_app_stack.compose }}
+    compose_app_files_src: >-
+      {{ compose_app_stack.files | default([]) | map('regex_replace', '/+$', '')
+         | map('regex_replace', '^(?!/)', playbook_dir ~ '/') | list }}
+
+- name: Create the directories of {{ compose_app_stack.name }}
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ compose_app_project }}"
+      mode: "0750"
+    # Root only: a container still reads its secret, since Docker mounts the file itself; nobody on the host can.
+    - path: "{{ compose_app_secrets }}"
+      mode: "0700"
+    - path: "{{ _compose_app_dumps_dir }}/{{ compose_app_stack.name }}"
+      mode: "0700"
+  loop_control:
+    label: "{{ item.path }}"
+
+# Readable by all (0444) inside the root-only directory: a container running as another user reads it through the
+# mount, and Compose ignores a secret's uid and mode outside Swarm.
+- name: Write the secrets of {{ compose_app_stack.name }}
+  ansible.builtin.copy:
+    content: "{{ item.value }}"
+    dest: "{{ compose_app_secrets }}/{{ item.key }}"
+    owner: root
+    group: root
+    mode: "0444"
+  loop: "{{ compose_app_stack.secrets | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: compose_app_secret_files
+  no_log: true
+
+- name: Find the secrets on the host, {{ compose_app_stack.name }}
+  ansible.builtin.find:
+    paths: "{{ compose_app_secrets }}"
+    hidden: true
+  register: compose_app_secret_found
+
+- name: Remove the secrets no longer listed for {{ compose_app_stack.name }}
+  ansible.builtin.file:
+    path: "{{ compose_app_secrets }}/{{ item }}"
+    state: absent
+  loop: >-
+    {{ compose_app_secret_found.files | map(attribute='path') | map('basename')
+       | difference(compose_app_stack.secrets | default({}) | list) }}
+  register: compose_app_secret_removed
+
+- name: Copy the directories of {{ compose_app_stack.name }}
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ compose_app_project }}/"
+    owner: root
+    group: root
+    mode: u=rwX,g=rX,o=rX
+  loop: "{{ compose_app_files_src }}"
+  register: compose_app_copied
+
+# copy adds and updates but never deletes: a file the project removed would stay and still be mounted.
+- name: List the directories' files on the controller
+  delegate_to: localhost
+  become: false
+  ansible.builtin.find:
+    paths: "{{ item }}"
+    recurse: true
+    hidden: true
+  loop: "{{ compose_app_files_src }}"
+  register: compose_app_files_wanted
+
+- name: List the directories' files on the host
+  ansible.builtin.find:
+    paths: "{{ compose_app_project }}/{{ item | basename }}"
+    recurse: true
+    hidden: true
+  loop: "{{ compose_app_files_src }}"
+  register: compose_app_files_present
+
+- name: Remove the files the project no longer has
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {%- set extra = [] -%}
+    {%- for wanted in compose_app_files_wanted.results -%}
+    {%-   set base = wanted.item | dirname -%}
+    {%-   set keep = wanted.files | map(attribute='path') | map('regex_replace', '^' ~ (base | regex_escape) ~ '/', '') | list -%}
+    {%-   for present in compose_app_files_present.results[loop.index0].files -%}
+    {%-     if present.path | regex_replace('^' ~ (compose_app_project | regex_escape) ~ '/', '') not in keep -%}
+    {%-       set _ = extra.append(present.path) -%}
+    {%-     endif -%}
+    {%-   endfor -%}
+    {%- endfor -%}
+    {{ extra }}
+  register: compose_app_files_removed
+
+# Compose would read a .env file from the stack's directory into the compose file (C5).
+- name: Look for a .env file in {{ compose_app_stack.name }}
+  ansible.builtin.stat:
+    path: "{{ compose_app_project }}/.env"
+  register: compose_app_dotenv
+
+- name: Refuse a .env file in {{ compose_app_stack.name }}
+  ansible.builtin.assert:
+    that:
+      - not compose_app_dotenv.stat.exists
+    fail_msg: "{{ compose_app_project }}/.env would change the compose file behind its back; write every setting in it."
+    quiet: true
+
+- name: Write the compose file of {{ compose_app_stack.name }}
+  ansible.builtin.template:
+    src: "{{ compose_app_compose_src }}"
+    dest: "{{ compose_app_project }}/compose.yml"
+    owner: root
+    group: root
+    mode: "0640"
+    validate: docker compose --project-name {{ compose_app_stack.name }} --file %s config --quiet
+  register: compose_app_file
+
+- name: Read the configuration of {{ compose_app_stack.name }}
+  ansible.builtin.command: >-
+    docker compose --project-directory {{ compose_app_project }} --project-name {{ compose_app_stack.name }}
+    --file {{ compose_app_project }}/compose.yml config --format json
+  register: compose_app_config
+  changed_when: false
+  check_mode: false
+  when: not (ansible_check_mode and compose_app_file is changed)
+
+# The one rule checked at deploy: a bare "5432:5432" publishes a database past the host's firewall. Only the proxy,
+# by name or by image, publishes on every address (C15).
+- name: Check the published ports of {{ compose_app_stack.name }}
+  vars:
+    services: "{{ (compose_app_config.stdout | from_json).services }}"
+    exposed: >-
+      {%- set found = [] -%}
+      {%- for name, service in services.items() -%}
+      {%-   if not (name == 'proxy' or service.image | default('') is search('(^|/)caddy(:|@|$)')) -%}
+      {%-     if service.network_mode | default('') == 'host' -%}
+      {%-       set _ = found.append(name ~ ' (network_mode: host)') -%}
+      {%-     endif -%}
+      {%-     for port in service.ports | default([]) -%}
+      {%-       if port.host_ip | default('') in ['', '0.0.0.0', '::'] -%}
+      {%-         set _ = found.append(name ~ ' (' ~ port.published | default('random') ~ ':' ~ port.target ~ ')') -%}
+      {%-       endif -%}
+      {%-     endfor -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ found }}
+  ansible.builtin.assert:
+    that:
+      - (compose_app_config.stdout | from_json).name == compose_app_stack.name
+      - exposed | length == 0
+    fail_msg: >-
+      In {{ compose_app_stack.name }}: the compose file's name must be {{ compose_app_stack.name }}, and only the proxy
+      publishes on every address. Bind {{ exposed | join(', ') }} to an address, such as 127.0.0.1:5432:5432.
+    quiet: true
+  when: compose_app_config is not skipped
+
+- name: Mark the stack as deployed by the role, {{ compose_app_stack.name }}
+  ansible.builtin.copy:
+    content: "Deployed by Ansible (compose_app). Removing this file and the stack from the inventory leaves the stack alone.\n"
+    dest: "{{ compose_app_project }}/.compose-app"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read whether the stack runs, {{ compose_app_stack.name }}
+  ansible.builtin.command: docker compose --project-name {{ compose_app_stack.name }} ps --quiet
+  register: compose_app_running
+  changed_when: false
+  check_mode: false
+
+# Before a change to a running stack, its data as the project's own command prints it (R2). A failed or empty dump
+# stops the deploy. The newest few stay next to the stack: the backup role's job, which can run the same command, is
+# the copy that counts.
+- name: Dump the data of {{ compose_app_stack.name }}
+  ansible.builtin.shell: |
+    set -euo pipefail
+    cd {{ compose_app_project | quote }}
+    dir={{ (_compose_app_dumps_dir ~ '/' ~ compose_app_stack.name) | quote }}
+    file="$dir/$(date -u +%Y%m%dT%H%M%SZ).zst"
+    ( {{ compose_app_stack.dump }} ) | zstd -q -o "$file.partial"
+    if [ "$(zstd -dc "$file.partial" | head -c 1 | wc -c)" -eq 0 ]; then
+      rm -f "$file.partial"
+      echo "the dump printed nothing" >&2
+      exit 1
+    fi
+    chmod 0600 "$file.partial"
+    mv "$file.partial" "$file"
+    ls -1t "$dir"/*.zst | tail -n +{{ _compose_app_dumps_keep + 1 }} | xargs -r rm -f
+    echo "$file"
+  args:
+    executable: /bin/bash
+  register: compose_app_dump
+  changed_when: true
+  when:
+    - compose_app_stack.dump is defined
+    - compose_app_file is changed
+    - compose_app_running.stdout_lines | length > 0
+    - not ansible_check_mode
+
+# A changed secret or directory never reaches a running container on its own: the mount keeps the old file. Then every
+# service is recreated.
+- name: Start the stack and wait until it is healthy, {{ compose_app_stack.name }}
+  block:
+    - name: Start {{ compose_app_stack.name }}
+      community.docker.docker_compose_v2:
+        project_src: "{{ compose_app_project }}"
+        project_name: "{{ compose_app_stack.name }}"
+        files:
+          - compose.yml
+        state: present
+        pull: missing
+        remove_orphans: true
+        recreate: >-
+          {{ 'always' if (compose_app_secret_files is changed or compose_app_secret_removed is changed
+                          or compose_app_copied is changed or compose_app_files_removed is changed) else 'auto' }}
+        wait: true
+        wait_timeout: "{{ compose_app_stack.wait_timeout | default(300) }}"
+      when: not (ansible_check_mode and compose_app_file is changed)
+  rescue:
+    - name: Read the state of {{ compose_app_stack.name }}
+      ansible.builtin.shell: >-
+        docker compose --project-name {{ compose_app_stack.name }} ps --all;
+        docker compose --project-name {{ compose_app_stack.name }} logs --no-color --tail 20
+      register: compose_app_failed_state
+      changed_when: false
+      failed_when: false
+
+    - name: Fail with the state of {{ compose_app_stack.name }}
+      ansible.builtin.fail:
+        msg: "{{ compose_app_stack.name }} did not become healthy. {{ ansible_failed_result.msg | default('') }}\n{{ compose_app_failed_state.stdout }}"

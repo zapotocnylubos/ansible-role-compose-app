@@ -1,0 +1,75 @@
+---
+- name: Check the settings
+  ansible.builtin.assert:
+    that:
+      - compose_app_stacks is not string and compose_app_stacks is iterable
+      - compose_app_stacks | rejectattr('name', 'defined') | list | length == 0
+      - compose_app_stacks | rejectattr('compose', 'defined') | list | length == 0
+      - _compose_app_names | reject('match', _compose_app_name_pattern) | list | length == 0
+      - _compose_app_names | unique | length == _compose_app_names | length
+      - compose_app_stacks | map('dict2items') | flatten | map(attribute='key') | unique
+          | difference(_compose_app_stack_keys) | length == 0
+      - compose_app_registries | rejectattr('host', 'defined') | list | length == 0
+      - compose_app_registries | rejectattr('password', 'defined') | list | length == 0
+    fail_msg: >-
+      Each stack needs a name (lowercase letters, digits, dashes; unique) and a compose file, and may have only
+      {{ _compose_app_stack_keys | join(', ') }}. Each registry needs a host, a username and a password.
+    quiet: true
+
+# python3-yaml for the compose module, zstd for the dumps.
+- name: Install what the role needs
+  ansible.builtin.apt:
+    name:
+      - python3-yaml
+      - zstd
+    state: present
+
+- name: Find the stacks this role deployed before
+  ansible.builtin.find:
+    paths: "{{ compose_app_dir }}"
+    patterns: .compose-app
+    hidden: true
+    depth: 2
+    recurse: true
+  register: compose_app_marked
+
+- name: Note them
+  ansible.builtin.set_fact:
+    compose_app_deployed: "{{ compose_app_marked.files | map(attribute='path') | map('dirname') | map('basename') | list }}"
+
+# An empty list where stacks run is more likely a lost group_vars file than a decision to stop them all.
+- name: Refuse to remove every stack
+  ansible.builtin.assert:
+    that:
+      - compose_app_stacks | length > 0 or compose_app_deployed | length == 0
+    fail_msg: >-
+      compose_app_stacks is empty on a host running {{ compose_app_deployed | join(', ') }}. To remove them all, delete
+      their .compose-app files first, which the role would otherwise stop them by.
+    quiet: true
+
+- name: Create the role's directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ _compose_app_secrets_dir }}"
+    - "{{ _compose_app_dumps_dir }}"
+
+- name: Log in to the registries
+  ansible.builtin.import_tasks: registries.yml
+
+- name: Deploy the stacks
+  ansible.builtin.include_tasks: stack.yml
+  loop: "{{ compose_app_stacks }}"
+  loop_control:
+    loop_var: compose_app_stack
+    label: "{{ compose_app_stack.name }}"
+
+- name: Remove the stacks no longer listed
+  ansible.builtin.include_tasks: remove.yml
+  loop: "{{ compose_app_deployed | difference(_compose_app_names) }}"
+  loop_control:
+    loop_var: compose_app_removed

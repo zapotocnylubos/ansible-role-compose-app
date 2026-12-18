@@ -1,0 +1,17 @@
+name: sick
+
+services:
+  # Never becomes healthy.
+  web:
+    image: {{ registry }}/molecule/busybox:1.0
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - echo sick-service-log-line; exec sleep 1000000
+    healthcheck:
+      test:
+        - CMD
+        - "false"
+      interval: 1s
+      retries: 2

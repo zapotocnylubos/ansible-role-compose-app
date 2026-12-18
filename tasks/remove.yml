@@ -1,0 +1,17 @@
+---
+# Stopped by its project name, which works without the compose file. Its volumes and whatever else is in its directory
+# (bind-mounted data) stay: that data is the owner's to delete. So do its dumps.
+- name: Stop {{ compose_app_removed }}
+  ansible.builtin.command: docker compose --project-name {{ compose_app_removed }} down
+  register: compose_app_down
+  changed_when: compose_app_down.stderr is search('Removed|Stopped')
+  when: not ansible_check_mode
+
+- name: Remove the compose file, the marker and the secrets of {{ compose_app_removed }}
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ compose_app_dir }}/{{ compose_app_removed }}/compose.yml"
+    - "{{ compose_app_dir }}/{{ compose_app_removed }}/.compose-app"
+    - "{{ _compose_app_secrets_dir }}/{{ compose_app_removed }}"

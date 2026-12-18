@@ -1,0 +1,65 @@
+---
+# docker login rewrites its file every time, so a digest of each login tells whether it changed. Docker keeps the
+# credentials in /root/.docker/config.json, readable by root only, base64-encoded rather than encrypted.
+- name: Create the registries' directory
+  ansible.builtin.file:
+    path: "{{ _compose_app_secrets_dir }}/.registries"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Remember each login's digest
+  ansible.builtin.copy:
+    content: "{{ (item.username | default('') ~ ':' ~ item.password) | hash('sha256') }}\n"
+    dest: "{{ _compose_app_secrets_dir }}/.registries/{{ item.host }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ compose_app_registries }}"
+  loop_control:
+    label: "{{ item.host }}"
+  register: compose_app_registry_digests
+
+- name: Read which registries Docker has credentials for
+  ansible.builtin.command: >-
+    python3 -c "import json, sys; print('\n'.join(json.load(open('/root/.docker/config.json')).get('auths', {})))"
+  register: compose_app_logged_in
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Log in
+  ansible.builtin.command:
+    cmd: docker login --username {{ item.item.username | default('') | quote }} --password-stdin {{ item.item.host | quote }}
+    stdin: "{{ item.item.password }}"
+  loop: "{{ compose_app_registry_digests.results }}"
+  loop_control:
+    label: "{{ item.item.host }}"
+  when:
+    - item is changed or item.item.host not in compose_app_logged_in.stdout_lines
+    - not ansible_check_mode
+  changed_when: true
+  no_log: true
+
+- name: Find logins no longer listed
+  ansible.builtin.find:
+    paths: "{{ _compose_app_secrets_dir }}/.registries"
+    hidden: true
+  register: compose_app_registry_files
+
+- name: Log out of them
+  ansible.builtin.command: docker logout {{ item | quote }}
+  loop: >-
+    {{ compose_app_registry_files.files | map(attribute='path') | map('basename')
+       | difference(compose_app_registries | map(attribute='host')) }}
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Forget them
+  ansible.builtin.file:
+    path: "{{ _compose_app_secrets_dir }}/.registries/{{ item }}"
+    state: absent
+  loop: >-
+    {{ compose_app_registry_files.files | map(attribute='path') | map('basename')
+       | difference(compose_app_registries | map(attribute='host')) }}

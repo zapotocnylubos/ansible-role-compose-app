@@ -1,0 +1,53 @@
+---
+- name: Create
+  hosts: hosts_under_test
+  gather_facts: false
+  tasks:
+    - name: Create the network
+      delegate_to: localhost
+      run_once: true
+      ansible.builtin.command: docker network create --subnet {{ molecule_subnet }} {{ molecule_network }}
+      changed_when: true
+
+    # A registry that wants a password, for the role's login and the private images.
+    - name: Run the registry
+      delegate_to: localhost
+      run_once: true
+      ansible.builtin.command: >-
+        docker run --detach --name compose-app-registry --network {{ molecule_network }} --ip 10.89.97.5
+        --volume {{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/registry:/auth:ro
+        --env REGISTRY_AUTH=htpasswd --env REGISTRY_AUTH_HTPASSWD_REALM=molecule
+        --env REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd
+        docker.io/library/registry:3
+      changed_when: true
+
+    # systemd as PID 1, the way a server runs; python3 for Ansible. Privileged, for Docker inside, with its storage on
+    # a volume. The image's policy-rc.d, which stops packages from starting services, goes.
+    - name: Boot a container with systemd
+      delegate_to: localhost
+      ansible.builtin.command: >-
+        docker run --detach --name {{ container_name }} --hostname {{ inventory_hostname }}
+        --network {{ molecule_network }} --ip {{ container_ip }}
+        --privileged --cgroupns=host --volume /sys/fs/cgroup:/sys/fs/cgroup:rw
+        --volume /var/lib/docker --volume /var/lib/containerd
+        --tmpfs /run --tmpfs /run/lock
+        {{ molecule_image }}
+        bash -c "rm -f /usr/sbin/policy-rc.d && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq
+        --no-install-recommends systemd systemd-sysv dbus python3 python3-apt sudo ca-certificates && exec /sbin/init"
+      changed_when: true
+
+    - name: Wait until systemd runs
+      delegate_to: localhost
+      ansible.builtin.command: docker exec {{ container_name }} systemctl is-system-running
+      register: create_systemd
+      until: create_systemd.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Systemd is up
+      ansible.builtin.assert:
+        that:
+          - create_systemd.stdout in ['running', 'degraded']
+        fail_msg: "systemd did not come up: {{ create_systemd.stdout }} {{ create_systemd.stderr }}"
