@@ -11,6 +11,8 @@
           | difference(_compose_app_stack_keys) | length == 0
       - compose_app_registries | rejectattr('host', 'defined') | list | length == 0
       - compose_app_registries | rejectattr('password', 'defined') | list | length == 0
+      - compose_app_registries | rejectattr('username', 'defined') | list | length == 0
+      - compose_app_registries | map(attribute='host') | reject('match', '^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?$') | list | length == 0
     fail_msg: >-
       Each stack needs a name (lowercase letters, digits, dashes; unique) and a compose file, and may have only
       {{ _compose_app_stack_keys | join(', ') }}. Each registry needs a host, a username and a password.

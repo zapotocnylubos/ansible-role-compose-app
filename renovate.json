@@ -1,0 +1,51 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The release the README tells people to install",
+      "managerFilePatterns": [
+        "/^README\\.md$/"
+      ],
+      "matchStrings": [
+        "src: git\\+https://github\\.com/zapotocnylubos/ansible-role-compose-app\\.git\\n\\s+version: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "zapotocnylubos/ansible-role-compose-app",
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "The docker role the tests install Docker with",
+      "managerFilePatterns": [
+        "/^requirements\\.yml$/"
+      ],
+      "matchStrings": [
+        "src: git\\+https://github\\.com/zapotocnylubos/ansible-role-docker\\.git\\n\\s+version: (?<currentValue>v[0-9.]+)"
+      ],
+      "depNameTemplate": "zapotocnylubos/ansible-role-docker",
+      "datasourceTemplate": "github-tags"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The tools only lint and test; batch their updates weekly",
+      "matchManagers": [
+        "pip_requirements",
+        "pip-compile",
+        "github-actions"
+      ],
+      "groupName": "tooling",
+      "schedule": [
+        "before 6am on monday"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,220 @@
+# Ansible role: compose_app
+
+[![CI](https://github.com/zapotocnylubos/ansible-role-compose-app/actions/workflows/ci.yml/badge.svg)](https://github.com/zapotocnylubos/ansible-role-compose-app/actions/workflows/ci.yml)
+
+Deploys a host's Docker Compose stacks the same way every time. Each project keeps its `compose.yml` in git; this
+role puts it on the host with its secrets and files, takes a dump before changing a running stack, and waits until
+every service is healthy. For a homelab or a company's servers, after
+[`zapotocnylubos.baseline`](https://github.com/zapotocnylubos/ansible-role-baseline) and
+[`zapotocnylubos.docker`](https://github.com/zapotocnylubos/ansible-role-docker).
+
+## What you get
+
+- **The project's own compose file**, rendered as an Ansible template, so a value that differs per host is a
+  template variable, not a `.env` file.
+- **Secrets as files only root can reach.** A secret in Vault becomes `/etc/compose-app/<stack>/<name>`, which the
+  compose file mounts through `secrets:`, never a value in `environment`. A container reads it whatever user it
+  runs as. Nobody else on the host can. A rotated secret reaches the containers: the role recreates them.
+- **A dump before every change** of a running stack: a new compose file, secret or file. It runs the project's own
+  command (`pg_dump`, `mysqldump`, …). A failed or empty dump stops the deploy. The newest three stay next to the
+  stack, as the way back. A change is remembered until a deploy succeeds, so a run stopped by a failed dump or an
+  unhealthy service leaves the next run to dump and deploy in full.
+- **Health is waited for.** A deploy succeeds only when every service with a healthcheck is healthy. When one is
+  not, it fails and shows `docker compose ps` and the last log lines.
+- **One port rule checked at deploy.** Only the proxy publishes on every address. A database published as a bare
+  `5432:5432`, which Docker opens past the host's firewall, is refused with the service named.
+- **Drift is visible.** Check mode reports a changed compose file, secret or file, and a stopped or replaced
+  container, so a scheduled `--check` finds what was changed by hand.
+- **Stacks removed from the list are stopped.** Their volumes and the data in their directories stay. An empty list
+  on a host that runs stacks is refused, since that is more likely a lost variable file than a decision.
+- Private images from registries that want a password. Three variables. Safe to run again.
+
+## Requirements
+
+- Docker Engine with the Compose plugin, for example from `zapotocnylubos.docker`.
+- Debian 12 or 13, or Ubuntu 24.04.
+- Projects whose compose files follow the usual rules: a healthcheck on every service that is not a job, a job
+  reached through `depends_on: {condition: service_completed_successfully}`, exact image tags, `restart` set. Check
+  them in the project's CI with a linter. The role checks only the port rule above.
+
+## Install
+
+```yaml
+# requirements.yml
+roles:
+  - name: zapotocnylubos.compose_app
+    src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
+    version: v1.0.0
+collections:
+  - name: community.docker
+    version: 5.4.2
+```
+
+## Quick start
+
+```yaml
+# host_vars/shop.yml
+compose_app_stacks:
+  - name: shop
+    compose: projects/shop/compose.yml.j2
+    files:
+      - projects/shop/caddy
+    secrets:
+      database_password: "{{ vault_shop_database_password }}"
+    dump: docker compose exec -T database pg_dump -U shop shop
+compose_app_registries:
+  - host: ghcr.io
+    username: deploy
+    password: "{{ vault_ghcr_token }}"
+```
+
+```yaml
+# projects/shop/compose.yml.j2, abridged: healthchecks, memory limits and log caps left out
+name: shop
+services:
+  proxy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    ports:
+      - 443:443
+    volumes:
+      - ./caddy:/etc/caddy
+  app:
+    image: ghcr.io/example/shop:{{ shop_version }}
+    restart: unless-stopped
+    secrets:
+      - database_password
+    environment:
+      DATABASE_PASSWORD_FILE: /run/secrets/database_password
+  database:
+    image: postgres:18.1
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:5432:5432
+secrets:
+  database_password:
+    file: /etc/compose-app/shop/database_password
+```
+
+```yaml
+# playbook.yml
+- name: Docker hosts
+  hosts: docker
+  become: true
+  roles:
+    - zapotocnylubos.docker
+    - zapotocnylubos.compose_app
+```
+
+Paths in `compose` and `files` are relative to the playbook, or absolute.
+
+## Options
+
+| Variable                 | Default | What it does                                               |
+| ------------------------ | ------- | ---------------------------------------------------------- |
+| `compose_app_stacks`     | `[]`    | The stacks on this host, with the keys below.              |
+| `compose_app_registries` | `[]`    | Registries to log in to: `host`, `username`, `password`.   |
+| `compose_app_dir`        | `/srv`  | Each stack lives in `<dir>/<name>`.                        |
+
+| Stack key      | What it does                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------ |
+| `name`         | The project's name and directory. The compose file's `name:` must be the same.                   |
+| `compose`      | The project's compose file on the controller, rendered as a template.                            |
+| `files`        | Controller directories copied into the stack's directory, for read-only bind mounts. Files deleted there, or written by a container, are deleted on the host. Each needs a name of its own. |
+| `secrets`      | `{name: value}`, written to `/etc/compose-app/<stack>/<name>`.                                   |
+| `dump`         | A command printing the stack's data, run in the stack's directory before a deploy changes it.    |
+| `wait_timeout` | Seconds for every service to become healthy (300).                                               |
+
+**The secrets' path is the contract** between this role and a project's compose file:
+`/etc/compose-app/<stack>/<name>`.
+
+## Rolling back
+
+The way back is the same as the way forward. Revert the commit that changed the image tag (or the template variable)
+and apply. The previous image is still in the registry.
+
+When the new version changed the data too, restore the dump taken before the deploy. For PostgreSQL:
+
+```sh
+cd /srv/shop
+ls -1t /var/backups/compose-app/shop/            # the newest is from just before the deploy
+zstd -dc /var/backups/compose-app/shop/20261218T120000Z.zst \
+  | docker compose exec -T database psql -U shop shop
+```
+
+A dump is taken whenever the compose file, a secret or a file changes and the stack runs. That includes a change that
+does not touch the data, such as a memory limit. The dump runs against the new compose file and after the new secrets
+are written. So a service renamed in the same change breaks it (rename in a deploy of its own), and the dump command
+should use the database container's own credentials rather than read a secret file that may have just changed.
+Keep passwords out of the command itself: it shows in Ansible's output.
+
+## Recipes
+
+**Back the data up** with [`zapotocnylubos.backup`](https://github.com/zapotocnylubos/ansible-role-backup), reusing
+the dump command. The dumps this role keeps sit on the same disk; the backup is the copy that counts:
+
+```yaml
+backup_jobs:
+  - name: shop-database
+    command: cd /srv/shop && docker compose exec -T database pg_dump -U shop shop > "$BACKUP_DIR/shop.sql"
+```
+
+**Report the app's own metrics** to [`zapotocnylubos.monitoring`](https://github.com/zapotocnylubos/ansible-role-monitoring):
+publish `/metrics` on loopback (`127.0.0.1:9200:9200`) and list it in `monitoring_agent_scrape_targets`. The agent
+already collects every container's logs.
+
+**Open the proxy's ports** with the baseline role, which filters what Docker publishes:
+
+```yaml
+baseline_firewall_open:
+  - port: 443
+```
+
+**Remove a stack:** drop it from the list and apply. Its containers and network go, along with its compose file and
+secrets. Its volumes, the rest of its directory and its dumps stay, for you to delete.
+
+**Remove every stack:** delete the `.compose-app` file in each stack's directory first. The role refuses an empty
+list on a host that runs stacks.
+
+## Good to know
+
+- **Jobs** (`restart: "no"`) must be reached through another service's `depends_on` with
+  `service_completed_successfully`. A job nothing depends on fails the health wait when it exits, even with
+  status 0.
+- **A service without a healthcheck** counts as healthy as soon as it runs, even if it crashes a second later.
+- **On a failed deploy** the role stops there and leaves the containers as they are, so their logs can be read.
+- **Images are pulled when missing.** A tag pushed again with other content is not pulled. Use a new tag for every
+  release.
+- **The port rule** treats a service named `proxy`, or one running a Caddy image, as the proxy. Any other service
+  binds its ports to an address. `network_mode: host` is refused too. An address of your own, such as a public IP, is
+  accepted: Docker publishes it past the host's firewall too, so declare it there.
+- **Changing `compose_app_dir`** leaves the stacks deployed under the old one where they are: move or remove them by
+  hand.
+- **Registry credentials** are stored by Docker in `/root/.docker/config.json`, readable by root only,
+  base64-encoded rather than encrypted. Registries dropped from the list are logged out of.
+- **A `.env` file** in a stack's directory is refused: Compose would read it into the compose file. Write every
+  value in the template.
+
+## Development
+
+```sh
+bin/setup                   # the pinned tools in .venv, and the collections
+.venv/bin/yamllint .
+.venv/bin/ansible-lint
+.venv/bin/molecule test     # Debian 13 and Ubuntu 24.04 containers with Docker inside: needs Docker
+```
+
+Molecule boots Debian 13 and Ubuntu 24.04 containers with systemd and installs Docker with the docker role. It also
+runs a registry that wants a password. Nothing is pulled from Docker Hub but the registry itself. The tests cover:
+- a stack with a proxy, a job, a database volume, a secret and a bind-mounted directory;
+- the secret read by a container running as another user, and refused to an unprivileged host user;
+- a rotated secret and a deleted file reaching the stack;
+- four deploys of new and old image tags, each after a dump, keeping three, with the data surviving;
+- drift checks, clean and with a stopped service;
+- a refused public port, a stack that never becomes healthy (with its logs in the failure), and a refused empty
+  list;
+- removing a stack while keeping its data, and logging out of a registry.
+
+## License
+
+MIT

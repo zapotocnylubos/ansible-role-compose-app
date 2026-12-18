@@ -1,6 +1,7 @@
 ---
-# docker login rewrites its file every time, so a digest of each login tells whether it changed. Docker keeps the
-# credentials in /root/.docker/config.json, readable by root only, base64-encoded rather than encrypted.
+# docker login rewrites its file every time, so a digest of each login tells whether it changed; it is written only
+# after the login worked, so a failed login is tried again. Docker keeps the credentials in /root/.docker/config.json,
+# readable by root only, base64-encoded rather than encrypted.
 - name: Create the registries' directory
   ansible.builtin.file:
     path: "{{ _compose_app_secrets_dir }}/.registries"
@@ -9,9 +10,44 @@
     group: root
     mode: "0700"
 
+- name: Read the digests of the earlier logins
+  ansible.builtin.slurp:
+    src: "{{ _compose_app_secrets_dir }}/.registries/{{ item.host }}"
+  loop: "{{ compose_app_registries }}"
+  loop_control:
+    label: "{{ item.host }}"
+  register: compose_app_registry_digests
+  failed_when: false
+  no_log: true
+
+# Docker files a Docker Hub login under its old index address.
+- name: Read which registries Docker has credentials for
+  ansible.builtin.command: >-
+    python3 -c "import json; print('\n'.join(json.load(open('/root/.docker/config.json')).get('auths', {})))"
+  register: compose_app_logged_in
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Log in
+  vars:
+    digest: "{{ (item.item.host ~ ':' ~ item.item.username ~ ':' ~ item.item.password) | hash('sha256') }}"
+    key: "{{ 'https://index.docker.io/v1/' if item.item.host in ['docker.io', 'index.docker.io', 'registry-1.docker.io'] else item.item.host }}"
+  ansible.builtin.command:
+    cmd: docker login --username {{ item.item.username | quote }} --password-stdin {{ item.item.host | quote }}
+    stdin: "{{ item.item.password }}"
+  loop: "{{ compose_app_registry_digests.results }}"
+  loop_control:
+    label: "{{ item.item.host }}"
+  when:
+    - (item.content | default('') | b64decode | trim) != digest or key not in compose_app_logged_in.stdout_lines
+    - not ansible_check_mode
+  changed_when: true
+  no_log: true
+
 - name: Remember each login's digest
   ansible.builtin.copy:
-    content: "{{ (item.username | default('') ~ ':' ~ item.password) | hash('sha256') }}\n"
+    content: "{{ (item.host ~ ':' ~ item.username ~ ':' ~ item.password) | hash('sha256') }}\n"
     dest: "{{ _compose_app_secrets_dir }}/.registries/{{ item.host }}"
     owner: root
     group: root
@@ -19,28 +55,8 @@
   loop: "{{ compose_app_registries }}"
   loop_control:
     label: "{{ item.host }}"
-  register: compose_app_registry_digests
-
-- name: Read which registries Docker has credentials for
-  ansible.builtin.command: >-
-    python3 -c "import json, sys; print('\n'.join(json.load(open('/root/.docker/config.json')).get('auths', {})))"
-  register: compose_app_logged_in
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-- name: Log in
-  ansible.builtin.command:
-    cmd: docker login --username {{ item.item.username | default('') | quote }} --password-stdin {{ item.item.host | quote }}
-    stdin: "{{ item.item.password }}"
-  loop: "{{ compose_app_registry_digests.results }}"
-  loop_control:
-    label: "{{ item.item.host }}"
-  when:
-    - item is changed or item.item.host not in compose_app_logged_in.stdout_lines
-    - not ansible_check_mode
-  changed_when: true
   no_log: true
+  diff: false
 
 - name: Find logins no longer listed
   ansible.builtin.find:

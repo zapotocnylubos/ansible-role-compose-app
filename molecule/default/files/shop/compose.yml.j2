@@ -31,6 +31,8 @@ services:
       interval: 2s
       retries: 15
     depends_on:
+      warmup:
+        condition: service_completed_successfully
       migrate:
         condition: service_completed_successfully
       database:
@@ -39,6 +41,20 @@ services:
       resources:
         limits:
           memory: 64M
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # A job with no restart line at all, which Compose treats as restart "no".
+  warmup:
+    image: {{ registry }}/molecule/busybox:{{ shop_tag | default('1.0') }}
+    command:
+      - "true"
+    deploy:
+      resources:
+        limits:
+          memory: 16M
     logging:
       options:
         max-size: 10m

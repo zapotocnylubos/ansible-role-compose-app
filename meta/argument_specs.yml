@@ -1,0 +1,61 @@
+---
+argument_specs:
+  main:
+    short_description: Deploys a host's Docker Compose stacks.
+    description:
+      - Each stack's compose file is rendered from the controller, its secrets written as root-only files, its data
+        dumped before a change, and the deploy waits until every service is healthy. Stacks dropped from the list are
+        stopped, keeping their data.
+    options:
+      compose_app_stacks:
+        type: list
+        elements: dict
+        default: []
+        description: The stacks on this host.
+        options:
+          name:
+            type: str
+            required: true
+            description: The project's name and directory; the compose file's name must match it.
+          compose:
+            type: path
+            required: true
+            description: The project's compose file on the controller, relative to the playbook, rendered as a template.
+          files:
+            type: list
+            elements: path
+            default: []
+            description: Controller directories copied into the stack's directory, for bind mounts.
+          secrets:
+            type: dict
+            default: {}
+            description: Secrets written to /etc/compose-app/<name>/<secret>, for the compose file's secrets.
+          dump:
+            type: str
+            description: A command printing the stack's data, run in its directory before a deploy changes it.
+          wait_timeout:
+            type: int
+            default: 300
+            description: Seconds for every service to become healthy.
+      compose_app_registries:
+        type: list
+        elements: dict
+        default: []
+        description: Registries to log in to, for private images.
+        options:
+          host:
+            type: str
+            required: true
+            description: The registry's host, such as ghcr.io.
+          username:
+            type: str
+            required: true
+            description: The user.
+          password:
+            type: str
+            required: true
+            description: The password or token.
+      compose_app_dir:
+        type: path
+        default: /srv
+        description: Where each stack's directory goes.

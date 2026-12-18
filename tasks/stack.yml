@@ -4,11 +4,26 @@
   ansible.builtin.set_fact:
     compose_app_project: "{{ compose_app_dir }}/{{ compose_app_stack.name }}"
     compose_app_secrets: "{{ _compose_app_secrets_dir }}/{{ compose_app_stack.name }}"
+    compose_app_pending: "{{ compose_app_dir }}/{{ compose_app_stack.name }}/.compose-app-pending"
     compose_app_compose_src: >-
       {{ compose_app_stack.compose if compose_app_stack.compose is abs else playbook_dir ~ '/' ~ compose_app_stack.compose }}
     compose_app_files_src: >-
       {{ compose_app_stack.files | default([]) | map('regex_replace', '/+$', '')
          | map('regex_replace', '^(?!/)', playbook_dir ~ '/') | list }}
+
+# Each directory lands in the stack's directory under its own name: two with one name would overwrite each other, and
+# "." would be the stack's directory itself.
+- name: Check the directories and secrets of {{ compose_app_stack.name }}
+  ansible.builtin.assert:
+    that:
+      - compose_app_files_src | map('basename') | reject('match', '^[A-Za-z0-9_][A-Za-z0-9._-]*$') | list | length == 0
+      - compose_app_files_src | map('basename') | unique | length == compose_app_files_src | length
+      - compose_app_files_src | map('basename') | intersect(['compose.yml', '.env']) | length == 0
+      - compose_app_stack.secrets | default({}) | list | reject('match', '^[A-Za-z0-9_][A-Za-z0-9._-]*$') | list | length == 0
+    fail_msg: >-
+      In {{ compose_app_stack.name }}, each directory in files needs a name of its own (letters, digits, . _ -, not
+      compose.yml), and each secret a plain file name.
+    quiet: true
 
 - name: Create the directories of {{ compose_app_stack.name }}
   ansible.builtin.file:
@@ -42,6 +57,7 @@
     label: "{{ item.key }}"
   register: compose_app_secret_files
   no_log: true
+  diff: false
 
 - name: Find the secrets on the host, {{ compose_app_stack.name }}
   ansible.builtin.find:
@@ -58,6 +74,8 @@
        | difference(compose_app_stack.secrets | default({}) | list) }}
   register: compose_app_secret_removed
 
+# Copied as regular files, symlinks followed. The directories belong to the project: a file a container writes there
+# is removed on the next run, so a service writes its data to a volume.
 - name: Copy the directories of {{ compose_app_stack.name }}
   ansible.builtin.copy:
     src: "{{ item }}"
@@ -76,6 +94,7 @@
     paths: "{{ item }}"
     recurse: true
     hidden: true
+    follow: true
   loop: "{{ compose_app_files_src }}"
   register: compose_app_files_wanted
 
@@ -84,6 +103,7 @@
     paths: "{{ compose_app_project }}/{{ item | basename }}"
     recurse: true
     hidden: true
+    file_type: any
   loop: "{{ compose_app_files_src }}"
   register: compose_app_files_present
 
@@ -97,7 +117,8 @@
     {%-   set base = wanted.item | dirname -%}
     {%-   set keep = wanted.files | map(attribute='path') | map('regex_replace', '^' ~ (base | regex_escape) ~ '/', '') | list -%}
     {%-   for present in compose_app_files_present.results[loop.index0].files -%}
-    {%-     if present.path | regex_replace('^' ~ (compose_app_project | regex_escape) ~ '/', '') not in keep -%}
+    {%-     set relative = present.path | regex_replace('^' ~ (compose_app_project | regex_escape) ~ '/', '') -%}
+    {%-     if not present.isdir and relative not in keep -%}
     {%-       set _ = extra.append(present.path) -%}
     {%-     endif -%}
     {%-   endfor -%}
@@ -125,9 +146,50 @@
     owner: root
     group: root
     mode: "0640"
-    validate: docker compose --project-name {{ compose_app_stack.name }} --file %s config --quiet
+    validate: >-
+      docker compose --project-directory {{ compose_app_project }} --project-name {{ compose_app_stack.name }}
+      --file %s config --quiet
   register: compose_app_file
 
+# A change is remembered until a deploy succeeds: a run that stops at a check, a failed dump or an unhealthy service
+# leaves the next run to take the dump, recreate and deploy in full, instead of finding nothing changed.
+- name: Remember what changed in the stack, {{ compose_app_stack.name }}
+  ansible.builtin.lineinfile:
+    path: "{{ compose_app_pending }}"
+    line: "{{ item.line }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - line: deploy
+      when: "{{ compose_app_file is changed }}"
+    - line: recreate
+      when: >-
+        {{ compose_app_secret_files is changed or compose_app_secret_removed is changed
+           or compose_app_copied is changed or compose_app_files_removed is changed }}
+  loop_control:
+    label: "{{ item.line }}"
+  when: item.when | bool and not ansible_check_mode
+
+- name: Read what is pending for the stack, {{ compose_app_stack.name }}
+  ansible.builtin.slurp:
+    src: "{{ compose_app_pending }}"
+  register: compose_app_pending_read
+  failed_when: false
+
+- name: Note what the deploy must do, {{ compose_app_stack.name }}
+  vars:
+    pending: "{{ (compose_app_pending_read.content | default('') | b64decode).split() }}"
+  ansible.builtin.set_fact:
+    compose_app_recreate: >-
+      {{ 'recreate' in pending or compose_app_secret_files is changed or compose_app_secret_removed is changed
+         or compose_app_copied is changed or compose_app_files_removed is changed }}
+    compose_app_full: >-
+      {{ pending | length > 0 or compose_app_file is changed or compose_app_secret_files is changed
+         or compose_app_secret_removed is changed or compose_app_copied is changed or compose_app_files_removed is changed }}
+
+# no_log: a value placed in environment would be printed with the configuration.
 - name: Read the configuration of {{ compose_app_stack.name }}
   ansible.builtin.command: >-
     docker compose --project-directory {{ compose_app_project }} --project-name {{ compose_app_stack.name }}
@@ -135,6 +197,7 @@
   register: compose_app_config
   changed_when: false
   check_mode: false
+  no_log: true
   when: not (ansible_check_mode and compose_app_file is changed)
 
 - name: Check the compose file's name, {{ compose_app_stack.name }}
@@ -160,7 +223,7 @@
       {%-       set _ = found.append(name ~ ' (network_mode: host)') -%}
       {%-     endif -%}
       {%-     for port in service.ports | default([]) -%}
-      {%-       if port.host_ip | default('') in ['', '0.0.0.0', '::'] -%}
+      {%-       if port.host_ip | default('') is match('^(|[0.]+|[0:\[\]]+)$') -%}
       {%-         set _ = found.append(name ~ ' (' ~ port.published | default('random') ~ ':' ~ port.target ~ ')') -%}
       {%-       endif -%}
       {%-     endfor -%}
@@ -198,7 +261,7 @@
     set -euo pipefail
     cd {{ compose_app_project | quote }}
     dir={{ (_compose_app_dumps_dir ~ '/' ~ compose_app_stack.name) | quote }}
-    file="$dir/$(date -u +%Y%m%dT%H%M%SZ).zst"
+    file="$dir/$(date -u +%Y%m%dT%H%M%S.%NZ).zst"
     ( {{ compose_app_stack.dump }} ) | zstd -q -o "$file.partial"
     if [ "$(zstd -dc "$file.partial" | head -c 1 | wc -c)" -eq 0 ]; then
       rm -f "$file.partial"
@@ -215,25 +278,25 @@
   changed_when: true
   when:
     - compose_app_stack.dump is defined
-    - compose_app_file is changed
+    - compose_app_full | bool
     - compose_app_running.stdout_lines | length > 0
     - not ansible_check_mode
 
-# A changed secret or directory never reaches a running container on its own: the mount keeps the old file. Then every
-# service is recreated. When nothing about the stack changed, only its long-running services are brought up, without
-# their dependencies: a job (restart "no") that already ran is not run again on every apply.
-- name: Note what changed in the stack, {{ compose_app_stack.name }}
+# A changed secret or directory never reaches a running container on its own: the mount keeps the old file, so every
+# service is recreated. When nothing changed, only the long-running services (restart always or unless-stopped) are
+# brought up, without their dependencies, so a job that already ran is not run again on every apply.
+- name: Note the long-running services of {{ compose_app_stack.name }}
   ansible.builtin.set_fact:
-    compose_app_mounts_changed: >-
-      {{ compose_app_secret_files is changed or compose_app_secret_removed is changed
-         or compose_app_copied is changed or compose_app_files_removed is changed }}
     compose_app_services: >-
       {{ (compose_app_config.stdout | default('{}') | from_json).services | default({}) | dict2items
-         | rejectattr('value.restart', 'defined') | map(attribute='key') | list
-         + (compose_app_config.stdout | default('{}') | from_json).services | default({}) | dict2items
-         | selectattr('value.restart', 'defined') | rejectattr('value.restart', 'equalto', 'no') | map(attribute='key') | list }}
+         | selectattr('value.restart', 'defined') | selectattr('value.restart', 'in', ['always', 'unless-stopped'])
+         | map(attribute='key') | list }}
+  no_log: true
 
 - name: Start the stack and wait until it is healthy, {{ compose_app_stack.name }}
+  when:
+    - not (ansible_check_mode and compose_app_file is changed)
+    - compose_app_full | bool or compose_app_services | length > 0
   block:
     - name: Start {{ compose_app_stack.name }}
       community.docker.docker_compose_v2:
@@ -244,13 +307,17 @@
         state: present
         pull: missing
         remove_orphans: true
-        recreate: "{{ 'always' if compose_app_mounts_changed | bool else 'auto' }}"
-        services: "{{ omit if (compose_app_file is changed or compose_app_mounts_changed | bool) else compose_app_services }}"
-        dependencies: "{{ compose_app_file is changed or compose_app_mounts_changed | bool }}"
+        recreate: "{{ 'always' if compose_app_recreate | bool else 'auto' }}"
+        services: "{{ omit if compose_app_full | bool else compose_app_services }}"
+        dependencies: "{{ compose_app_full | bool }}"
         # A dry run starts nothing, so in check mode there is nothing to wait for.
         wait: "{{ not ansible_check_mode }}"
         wait_timeout: "{{ compose_app_stack.wait_timeout | default(300) }}"
-      when: not (ansible_check_mode and compose_app_file is changed)
+
+    - name: Forget what was pending for the stack, {{ compose_app_stack.name }}
+      ansible.builtin.file:
+        path: "{{ compose_app_pending }}"
+        state: absent
   rescue:
     - name: Read the state of {{ compose_app_stack.name }}
       ansible.builtin.shell: >-

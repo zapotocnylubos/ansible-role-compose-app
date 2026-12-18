@@ -30,6 +30,13 @@
         return_content: true
       register: verify_page
 
+    # A symlinked file in a copied directory arrives as the file it points to, and stays.
+    - name: Read the symlinked page
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8081/link.html
+        return_content: true
+      register: verify_link
+
     - name: Check the stack
       ansible.builtin.assert:
         that:
@@ -42,6 +49,7 @@
           - "'migrated' in verify_stack.stdout_lines"
           - verify_secret_host.rc != 0
           - verify_page.content is search('<h1>shop</h1>')
+          - verify_link.content is search('<h1>shop</h1>')
         fail_msg: "{{ verify_stack.stdout_lines }}"
         quiet: true
 
@@ -70,6 +78,64 @@
         that:
           - verify_rotated.stdout_lines == ['key-two', 'stale-gone']
         fail_msg: "{{ verify_rotated.stdout_lines }}"
+        quiet: true
+
+    # A run that fails at the dump has already written the new secret. The next run must still dump and recreate.
+    - name: Rotate the secret while the dump fails
+      block:
+        - name: Apply the role with a failing dump
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            shop_api_key: key-three
+            shop_dump: "false"
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed without its dump
+      rescue:
+        - name: Read the secret in the container after the failed run
+          ansible.builtin.command: "{{ compose }} exec -T proxy /busybox cat /run/secrets/api_key"
+          register: verify_after_failure
+          changed_when: false
+
+        - name: Check that the failed run changed nothing in the containers
+          ansible.builtin.assert:
+            that:
+              - verify_after_failure.stdout == 'key-two'
+            quiet: true
+
+    - name: Count the dumps before the next run
+      ansible.builtin.shell: set -o pipefail; ls -1 /var/backups/compose-app/shop | wc -l
+      args:
+        executable: /bin/bash
+      register: verify_dumps_before
+      changed_when: false
+
+    - name: Apply the role again, with the dump working
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        shop_api_key: key-three
+
+    - name: Read the secret and the dumps after the recovery
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        {{ compose }} exec -T proxy /busybox cat /run/secrets/api_key; echo;
+        ls -1 /var/backups/compose-app/shop | wc -l;
+        test -e /srv/shop/.compose-app-pending && echo pending || echo settled
+      args:
+        executable: /bin/bash
+      register: verify_recovered
+      changed_when: false
+
+    - name: Check the recovery
+      ansible.builtin.assert:
+        that:
+          - verify_recovered.stdout_lines[0] == 'key-three'
+          - verify_recovered.stdout_lines[1] | int == [verify_dumps_before.stdout | int + 1, 3] | min
+          - verify_recovered.stdout_lines[2] == 'settled'
+        fail_msg: "{{ verify_recovered.stdout_lines }} (dumps before: {{ verify_dumps_before.stdout }})"
         quiet: true
 
     # A new image tag takes a dump first, then the stack runs the new image; going back is the same with the old tag.

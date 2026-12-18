@@ -25,7 +25,7 @@ all:
               - files/shop/www
             secrets:
               api_key: "{{ shop_api_key | default('key-one') }}"
-            dump: docker compose exec -T database /busybox cat /data/db.txt
+            dump: "{{ shop_dump | default('docker compose exec -T database /busybox cat /data/db.txt') }}"
             wait_timeout: 120
       hosts:
         trixie:
