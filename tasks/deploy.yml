@@ -17,6 +17,22 @@
       always or never.
     quiet: true
 
+# One directory and one set of secrets per name: a listed stack of the same name would delete this one's files.
+- name: Look for a listed stack of the same directory
+  ansible.builtin.stat:
+    path: "{{ compose_app_stack.dir | default(compose_app_dir ~ '/' ~ compose_app_stack.name) }}/.compose-app"
+  register: compose_app_listed_marker
+
+- name: Refuse to share a name with a listed stack
+  ansible.builtin.assert:
+    that:
+      - compose_app_stack.name not in (compose_app_stacks | default([]) | map(attribute='name') | list)
+      - not compose_app_listed_marker.stat.exists
+    fail_msg: >-
+      {{ compose_app_stack.name }} is also a stack in compose_app_stacks, or was one: the two would delete each other's
+      secrets. Remove it from compose_app_stacks, and its .compose-app file.
+    quiet: true
+
 - name: Prepare the host
   ansible.builtin.import_tasks: prepare.yml
 

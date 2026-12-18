@@ -133,6 +133,23 @@
     {{ extra }}
   register: compose_app_files_removed
 
+# A change is remembered until a deploy succeeds, written as soon as it is made: a run that stops at a check, a failed
+# dump or an unhealthy service leaves the next run to take the dump, recreate and deploy in full.
+- name: Remember that the stack's mounts changed, {{ compose_app_stack.name }}
+  ansible.builtin.lineinfile:
+    path: "{{ compose_app_pending }}"
+    line: recreate
+    create: true
+    owner: root
+    group: root
+    mode: "0600"
+  when:
+    - not ansible_check_mode
+    - >-
+      compose_app_caller_changed or (not compose_app_mounts_tracked
+      and (compose_app_secret_files is changed or compose_app_secret_removed is changed
+           or compose_app_copied is changed or compose_app_files_removed is changed))
+
 # Compose would read a .env file from the stack's directory into the compose file (C5).
 - name: Look for a .env file in {{ compose_app_stack.name }}
   ansible.builtin.stat:
@@ -158,27 +175,17 @@
       --file %s config --quiet
   register: compose_app_file
 
-# A change is remembered until a deploy succeeds: a run that stops at a check, a failed dump or an unhealthy service
-# leaves the next run to take the dump, recreate and deploy in full, instead of finding nothing changed.
-- name: Remember what changed in the stack, {{ compose_app_stack.name }}
+- name: Remember that the stack's compose file changed, {{ compose_app_stack.name }}
   ansible.builtin.lineinfile:
     path: "{{ compose_app_pending }}"
-    line: "{{ item.line }}"
+    line: deploy
     create: true
     owner: root
     group: root
     mode: "0600"
-  loop:
-    - line: deploy
-      when: "{{ compose_app_file is changed }}"
-    - line: recreate
-      when: >-
-        {{ compose_app_caller_changed or (not compose_app_mounts_tracked
-           and (compose_app_secret_files is changed or compose_app_secret_removed is changed
-                or compose_app_copied is changed or compose_app_files_removed is changed)) }}
-  loop_control:
-    label: "{{ item.line }}"
-  when: item.when | bool and not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - compose_app_file is changed
 
 - name: Read what is pending for the stack, {{ compose_app_stack.name }}
   ansible.builtin.slurp:

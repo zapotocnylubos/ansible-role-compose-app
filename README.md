@@ -157,7 +157,10 @@ deploy to this role. It gets the same secrets, dump, health wait, port rule and 
     compose_app_stack: "{{ my_stack }}"
 ```
 
-Such a stack has no marker and is never removed by `compose_app_stacks`. `recreate` is `always` when files the calling
+Such a stack has no marker and is never removed by `compose_app_stacks`; a stack of the same name in that list is
+refused. A relative path in its `compose` or `files` is relative to the playbook, so a calling role passes absolute
+ones. The compose template is rendered here with the calling role's variables, which Ansible shares unless
+`private_role_vars` is on. `recreate` is `always` when files the calling
 role rendered and mounts changed, so every service is recreated; `never` when its compose file carries a hash of what
 each service mounts (a label), so Compose itself recreates exactly the services concerned; `auto` otherwise.
 

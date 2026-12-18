@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-18)
 
 - `tasks_from: deploy` for another role's own stack, with `dir` and `recreate`; `public` for services besides the
   proxy that publish on every address.
