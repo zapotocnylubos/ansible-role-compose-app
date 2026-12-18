@@ -211,7 +211,19 @@
     - not ansible_check_mode
 
 # A changed secret or directory never reaches a running container on its own: the mount keeps the old file. Then every
-# service is recreated.
+# service is recreated. When nothing about the stack changed, only its long-running services are brought up, without
+# their dependencies: a job (restart "no") that already ran is not run again on every apply.
+- name: Note what changed in the stack, {{ compose_app_stack.name }}
+  ansible.builtin.set_fact:
+    compose_app_mounts_changed: >-
+      {{ compose_app_secret_files is changed or compose_app_secret_removed is changed
+         or compose_app_copied is changed or compose_app_files_removed is changed }}
+    compose_app_services: >-
+      {{ (compose_app_config.stdout | default('{}') | from_json).services | default({}) | dict2items
+         | rejectattr('value.restart', 'defined') | map(attribute='key') | list
+         + (compose_app_config.stdout | default('{}') | from_json).services | default({}) | dict2items
+         | selectattr('value.restart', 'defined') | rejectattr('value.restart', 'equalto', 'no') | map(attribute='key') | list }}
+
 - name: Start the stack and wait until it is healthy, {{ compose_app_stack.name }}
   block:
     - name: Start {{ compose_app_stack.name }}
@@ -223,9 +235,9 @@
         state: present
         pull: missing
         remove_orphans: true
-        recreate: >-
-          {{ 'always' if (compose_app_secret_files is changed or compose_app_secret_removed is changed
-                          or compose_app_copied is changed or compose_app_files_removed is changed) else 'auto' }}
+        recreate: "{{ 'always' if compose_app_mounts_changed | bool else 'auto' }}"
+        services: "{{ omit if (compose_app_file is changed or compose_app_mounts_changed | bool) else compose_app_services }}"
+        dependencies: "{{ compose_app_file is changed or compose_app_mounts_changed | bool }}"
         wait: true
         wait_timeout: "{{ compose_app_stack.wait_timeout | default(300) }}"
       when: not (ansible_check_mode and compose_app_file is changed)
