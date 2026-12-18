@@ -18,13 +18,8 @@
       {{ _compose_app_stack_keys | join(', ') }}. Each registry needs a host, a username and a password.
     quiet: true
 
-# python3-yaml for the compose module, zstd for the dumps.
-- name: Install what the role needs
-  ansible.builtin.apt:
-    name:
-      - python3-yaml
-      - zstd
-    state: present
+- name: Prepare the host
+  ansible.builtin.import_tasks: prepare.yml
 
 - name: Find the stacks this role deployed before
   ansible.builtin.find:
@@ -49,17 +44,6 @@
       their .compose-app files first, which the role would otherwise stop them by.
     quiet: true
 
-- name: Create the role's directories
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0700"
-  loop:
-    - "{{ _compose_app_secrets_dir }}"
-    - "{{ _compose_app_dumps_dir }}"
-
 - name: Log in to the registries
   ansible.builtin.import_tasks: registries.yml
 
@@ -69,6 +53,8 @@
   loop_control:
     loop_var: compose_app_stack
     label: "{{ compose_app_stack.name }}"
+  vars:
+    compose_app_listed: true
 
 - name: Remove the stacks no longer listed
   ansible.builtin.include_tasks: remove.yml

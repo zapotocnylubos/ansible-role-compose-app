@@ -1,0 +1,24 @@
+---
+# For another role that deploys its own stack: include_role with tasks_from: deploy and compose_app_stack set. The
+# stack is deployed like a listed one, but is not part of compose_app_stacks: no marker, so the host-wide list never
+# removes it, and no registries.
+- name: Check the stack
+  ansible.builtin.assert:
+    that:
+      - compose_app_stack is mapping
+      - compose_app_stack.name is defined and compose_app_stack.name is match(_compose_app_name_pattern)
+      - compose_app_stack.compose is defined
+      - compose_app_stack.keys() | difference(_compose_app_stack_keys + _compose_app_deploy_keys) | length == 0
+      - compose_app_stack.dir | default('/') is abs
+    fail_msg: >-
+      compose_app_stack needs a name and a compose file, and may have only
+      {{ (_compose_app_stack_keys + _compose_app_deploy_keys) | join(', ') }}; dir is an absolute path.
+    quiet: true
+
+- name: Prepare the host
+  ansible.builtin.import_tasks: prepare.yml
+
+- name: Deploy the stack
+  ansible.builtin.include_tasks: stack.yml
+  vars:
+    compose_app_listed: false

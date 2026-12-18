@@ -2,11 +2,13 @@
 # Controller paths are relative to the playbook, or absolute.
 - name: Note where the stack lives, {{ compose_app_stack.name }}
   ansible.builtin.set_fact:
-    compose_app_project: "{{ compose_app_dir }}/{{ compose_app_stack.name }}"
+    compose_app_project: "{{ compose_app_stack.dir | default(compose_app_dir ~ '/' ~ compose_app_stack.name) }}"
     compose_app_secrets: "{{ _compose_app_secrets_dir }}/{{ compose_app_stack.name }}"
-    compose_app_pending: "{{ compose_app_dir }}/{{ compose_app_stack.name }}/.compose-app-pending"
+    compose_app_pending: "{{ compose_app_stack.dir | default(compose_app_dir ~ '/' ~ compose_app_stack.name) }}/.compose-app-pending"
     compose_app_compose_src: >-
       {{ compose_app_stack.compose if compose_app_stack.compose is abs else playbook_dir ~ '/' ~ compose_app_stack.compose }}
+    # Files the calling role rendered itself and mounts: it says when they changed.
+    compose_app_caller_changed: "{{ compose_app_stack.recreate | default(false) | bool }}"
     compose_app_files_src: >-
       {{ compose_app_stack.files | default([]) | map('regex_replace', '/+$', '')
          | map('regex_replace', '^(?!/)', playbook_dir ~ '/') | list }}
@@ -170,7 +172,7 @@
     - line: recreate
       when: >-
         {{ compose_app_secret_files is changed or compose_app_secret_removed is changed
-           or compose_app_copied is changed or compose_app_files_removed is changed }}
+           or compose_app_copied is changed or compose_app_files_removed is changed or compose_app_caller_changed }}
   loop_control:
     label: "{{ item.line }}"
   when: item.when | bool and not ansible_check_mode
@@ -187,10 +189,11 @@
   ansible.builtin.set_fact:
     compose_app_recreate: >-
       {{ 'recreate' in pending or compose_app_secret_files is changed or compose_app_secret_removed is changed
-         or compose_app_copied is changed or compose_app_files_removed is changed }}
+         or compose_app_copied is changed or compose_app_files_removed is changed or compose_app_caller_changed }}
     compose_app_full: >-
       {{ pending | length > 0 or compose_app_file is changed or compose_app_secret_files is changed
-         or compose_app_secret_removed is changed or compose_app_copied is changed or compose_app_files_removed is changed }}
+         or compose_app_secret_removed is changed or compose_app_copied is changed or compose_app_files_removed is changed
+         or compose_app_caller_changed }}
 
 # no_log: a value placed in environment would be printed with the configuration.
 - name: Read the configuration of {{ compose_app_stack.name }}
@@ -214,14 +217,15 @@
   when: compose_app_config is not skipped
 
 # The one rule checked at deploy: a bare "5432:5432" publishes a database past the host's firewall. Only the proxy,
-# by name or by image, publishes on every address (C15).
+# by name or by image, and the services the stack lists in public publish on every address (C15).
 - name: Check the published ports of {{ compose_app_stack.name }}
   vars:
     services: "{{ (compose_app_config.stdout | from_json).services }}"
     exposed: >-
       {%- set found = [] -%}
       {%- for name, service in services.items() -%}
-      {%-   if not (name == 'proxy' or service.image | default('') is search('(^|/)caddy(:|@|$)')) -%}
+      {%-   if not (name == 'proxy' or name in compose_app_stack.public | default([])
+                  or service.image | default('') is search('(^|/)caddy(:|@|$)')) -%}
       {%-     if service.network_mode | default('') == 'host' -%}
       {%-       set _ = found.append(name ~ ' (network_mode: host)') -%}
       {%-     endif -%}
@@ -237,12 +241,13 @@
     that:
       - exposed | length == 0
     fail_msg: >-
-      In {{ compose_app_stack.name }}, only the proxy publishes on every address. Bind {{ exposed | join(', ') }} to an
+      In {{ compose_app_stack.name }}, only the proxy and the services in public publish on every address. Bind {{ exposed | join(', ') }} to an
       address, such as 127.0.0.1:5432:5432.
     quiet: true
   when: compose_app_config is not skipped
 
 - name: Mark the stack as deployed by the role, {{ compose_app_stack.name }}
+  when: compose_app_listed | bool
   ansible.builtin.copy:
     content: "Deployed by Ansible (compose_app). Removing this file and the stack from the inventory leaves the stack alone.\n"
     dest: "{{ compose_app_project }}/.compose-app"

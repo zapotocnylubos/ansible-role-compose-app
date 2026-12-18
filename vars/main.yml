@@ -12,4 +12,9 @@ _compose_app_stack_keys:
   - secrets
   - dump
   - wait_timeout
+  - public
+# Only for another role deploying its own stack through tasks_from: deploy.
+_compose_app_deploy_keys:
+  - dir
+  - recreate
 _compose_app_names: "{{ compose_app_stacks | map(attribute='name') | list }}"

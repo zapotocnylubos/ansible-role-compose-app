@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `tasks_from: deploy` for another role's own stack, with `dir` and `recreate`; `public` for services besides the
+  proxy that publish on every address.
 - Deploys a host's Compose stacks from the projects' own compose files, rendered as templates, with secrets as
   root-only files, copied directories that follow deletions, and a wait until every service is healthy.
 - A dump through the project's own command before every change of a running stack, the newest three kept.

@@ -323,6 +323,38 @@
             fail_msg: "{{ ansible_failed_result.msg }}"
             quiet: true
 
+- name: Verify a stack another role deploys
+  hosts: noble
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Deploy a stack the way another role would
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+        tasks_from: deploy
+      vars:
+        compose_app_stack:
+          name: entry
+          compose: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/files/entry/compose.yml.j2"
+          dir: /opt/entry
+          public:
+            - web
+          recreate: false
+
+    - name: Read the stack
+      ansible.builtin.shell: >-
+        docker compose --project-name entry ps --format '{{ '{{' }}.Service{{ '}}' }} {{ '{{' }}.State{{ '}}' }}';
+        test -e /opt/entry/.compose-app && echo marked || echo unmarked
+      register: verify_entry
+      changed_when: false
+
+    - name: Check the stack
+      ansible.builtin.assert:
+        that:
+          - verify_entry.stdout_lines == ['web running', 'unmarked']
+        fail_msg: "{{ verify_entry.stdout_lines }}"
+        quiet: true
+
 - name: Verify removing a stack, and logging out
   hosts: noble
   become: true
@@ -367,4 +399,16 @@
           - verify_removed.stdout_lines[3] == 'shop_data'
           - verify_removed.stdout_lines[4] == '0'
         fail_msg: "{{ verify_removed.stdout_lines }}"
+        quiet: true
+
+    # The host-wide list never removes a stack another role deployed.
+    - name: Read whether the other role's stack still runs
+      ansible.builtin.command: docker compose --project-name entry ps --quiet web
+      register: verify_entry_alive
+      changed_when: false
+
+    - name: Check that it does
+      ansible.builtin.assert:
+        that:
+          - verify_entry_alive.stdout | length > 0
         quiet: true

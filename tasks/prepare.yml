@@ -1,0 +1,19 @@
+---
+# python3-yaml for the compose module, zstd for the dumps.
+- name: Install what the role needs
+  ansible.builtin.apt:
+    name:
+      - python3-yaml
+      - zstd
+    state: present
+
+- name: Create the role's directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ _compose_app_secrets_dir }}"
+    - "{{ _compose_app_dumps_dir }}"

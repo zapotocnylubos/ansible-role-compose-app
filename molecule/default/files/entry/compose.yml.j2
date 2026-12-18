@@ -1,0 +1,14 @@
+name: entry
+
+services:
+  # Published on every address, allowed because the calling role lists it in public.
+  web:
+    image: {{ registry }}/molecule/busybox:1.0
+    restart: unless-stopped
+    command:
+      - httpd
+      - -f
+      - -p
+      - "80"
+    ports:
+      - 9100:80

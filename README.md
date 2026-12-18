@@ -124,9 +124,35 @@ Paths in `compose` and `files` are relative to the playbook, or absolute.
 | `secrets`      | `{name: value}`, written to `/etc/compose-app/<stack>/<name>`.                                   |
 | `dump`         | A command printing the stack's data, run in the stack's directory before a deploy changes it.    |
 | `wait_timeout` | Seconds for every service to become healthy (300).                                               |
+| `public`       | Services besides the proxy that publish ports on every address, such as a VPN gateway.           |
 
 **The secrets' path is the contract** between this role and a project's compose file:
 `/etc/compose-app/<stack>/<name>`.
+
+## For other roles
+
+A role that deploys a stack of its own, such as `zapotocnylubos.pangolin`, renders its configuration and hands the
+deploy to this role. It gets the same secrets, dump, health wait, port rule and drift check:
+
+```yaml
+- name: Deploy the stack
+  ansible.builtin.include_role:
+    name: zapotocnylubos.compose_app
+    tasks_from: deploy
+  vars:
+    compose_app_stack:
+      name: pangolin
+      compose: "{{ role_path }}/templates/compose.yml.j2"
+      dir: /srv/pangolin
+      secrets:
+        config.yml: "{{ lookup('ansible.builtin.template', 'config.yml.j2') }}"
+      public:
+        - gerbil
+      recreate: "{{ my_config_files is changed }}"
+```
+
+Such a stack has no marker and is never removed by `compose_app_stacks`. `recreate` tells the role that files the
+calling role rendered and mounts changed, so every service is recreated.
 
 ## Rolling back
 
