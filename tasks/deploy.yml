@@ -10,9 +10,11 @@
       - compose_app_stack.compose is defined
       - compose_app_stack.keys() | difference(_compose_app_stack_keys + _compose_app_deploy_keys) | length == 0
       - compose_app_stack.dir | default('/') is abs
+      - compose_app_stack.recreate | default('auto') in ['auto', 'always', 'never']
     fail_msg: >-
       compose_app_stack needs a name and a compose file, and may have only
-      {{ (_compose_app_stack_keys + _compose_app_deploy_keys) | join(', ') }}; dir is an absolute path.
+      {{ (_compose_app_stack_keys + _compose_app_deploy_keys) | join(', ') }}; dir is an absolute path, recreate auto,
+      always or never.
     quiet: true
 
 - name: Prepare the host

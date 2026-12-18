@@ -339,7 +339,7 @@
           dir: /opt/entry
           public:
             - web
-          recreate: false
+          recreate: auto
 
     - name: Read the stack
       ansible.builtin.shell: >-

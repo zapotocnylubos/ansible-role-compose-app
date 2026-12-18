@@ -7,8 +7,10 @@
     compose_app_pending: "{{ compose_app_stack.dir | default(compose_app_dir ~ '/' ~ compose_app_stack.name) }}/.compose-app-pending"
     compose_app_compose_src: >-
       {{ compose_app_stack.compose if compose_app_stack.compose is abs else playbook_dir ~ '/' ~ compose_app_stack.compose }}
-    # Files the calling role rendered itself and mounts: it says when they changed.
-    compose_app_caller_changed: "{{ compose_app_stack.recreate | default(false) | bool }}"
+    # A calling role says when to recreate: always (files it rendered and mounts changed), never (its compose file
+    # carries hashes of what it mounts, so Compose recreates exactly the services concerned), or auto.
+    compose_app_caller_changed: "{{ compose_app_stack.recreate | default('auto') == 'always' }}"
+    compose_app_mounts_tracked: "{{ compose_app_stack.recreate | default('auto') == 'never' }}"
     compose_app_files_src: >-
       {{ compose_app_stack.files | default([]) | map('regex_replace', '/+$', '')
          | map('regex_replace', '^(?!/)', playbook_dir ~ '/') | list }}
@@ -171,8 +173,9 @@
       when: "{{ compose_app_file is changed }}"
     - line: recreate
       when: >-
-        {{ compose_app_secret_files is changed or compose_app_secret_removed is changed
-           or compose_app_copied is changed or compose_app_files_removed is changed or compose_app_caller_changed }}
+        {{ compose_app_caller_changed or (not compose_app_mounts_tracked
+           and (compose_app_secret_files is changed or compose_app_secret_removed is changed
+                or compose_app_copied is changed or compose_app_files_removed is changed)) }}
   loop_control:
     label: "{{ item.line }}"
   when: item.when | bool and not ansible_check_mode
@@ -188,8 +191,9 @@
     pending: "{{ (compose_app_pending_read.content | default('') | b64decode).split() }}"
   ansible.builtin.set_fact:
     compose_app_recreate: >-
-      {{ 'recreate' in pending or compose_app_secret_files is changed or compose_app_secret_removed is changed
-         or compose_app_copied is changed or compose_app_files_removed is changed or compose_app_caller_changed }}
+      {{ 'recreate' in pending or compose_app_caller_changed or (not compose_app_mounts_tracked
+         and (compose_app_secret_files is changed or compose_app_secret_removed is changed
+              or compose_app_copied is changed or compose_app_files_removed is changed)) }}
     compose_app_full: >-
       {{ pending | length > 0 or compose_app_file is changed or compose_app_secret_files is changed
          or compose_app_secret_removed is changed or compose_app_copied is changed or compose_app_files_removed is changed

@@ -148,11 +148,12 @@ deploy to this role. It gets the same secrets, dump, health wait, port rule and 
         config.yml: "{{ lookup('ansible.builtin.template', 'config.yml.j2') }}"
       public:
         - gerbil
-      recreate: "{{ my_config_files is changed }}"
+      recreate: "{{ 'always' if my_config_files is changed else 'auto' }}"
 ```
 
-Such a stack has no marker and is never removed by `compose_app_stacks`. `recreate` tells the role that files the
-calling role rendered and mounts changed, so every service is recreated.
+Such a stack has no marker and is never removed by `compose_app_stacks`. `recreate` is `always` when files the calling
+role rendered and mounts changed, so every service is recreated; `never` when its compose file carries a hash of what
+each service mounts (a label), so Compose itself recreates exactly the services concerned; `auto` otherwise.
 
 ## Rolling back
 
