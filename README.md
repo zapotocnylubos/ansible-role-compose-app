@@ -4,7 +4,7 @@
 
 Deploys a host's Docker Compose stacks the same way every time. Each project keeps its `compose.yml` in git; this
 role puts it on the host with its secrets and files, takes a dump before changing a running stack, and waits until
-every service is healthy. For a homelab or a company's servers, after
+every service is healthy. From one server to a fleet, after
 [`zapotocnylubos.baseline`](https://github.com/zapotocnylubos/ansible-role-baseline) and
 [`zapotocnylubos.docker`](https://github.com/zapotocnylubos/ansible-role-docker).
 
