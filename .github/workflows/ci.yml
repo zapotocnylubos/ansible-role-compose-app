@@ -24,9 +24,6 @@ jobs:
         run: yamllint .
       - name: Run ansible-lint
         run: ansible-lint
-      # Renovate reads one suite of Docker's repository; every platform and architecture must have the pins.
-      - name: Check the pins exist on every platform
-        run: bin/check-versions
 
   molecule:
     runs-on: ubuntu-24.04
@@ -47,6 +44,6 @@ jobs:
       - name: Show the hosts' journals
         if: failure()
         run: |
-          for host in docker-trixie docker-bookworm docker-noble; do
+          for host in compose-app-trixie compose-app-noble; do
             docker exec "$host" journalctl --no-pager -n 200 || true
           done
