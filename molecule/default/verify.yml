@@ -105,6 +105,18 @@
               - verify_after_failure.stdout == 'key-two'
             quiet: true
 
+        - name: Look for what the failed dump left
+          ansible.builtin.find:
+            paths: /var/backups/compose-app/shop
+            patterns: "*.partial"
+          register: verify_partial
+
+        - name: Check that it left nothing
+          ansible.builtin.assert:
+            that:
+              - verify_partial.files | length == 0
+            quiet: true
+
     - name: Count the dumps before the next run
       ansible.builtin.shell: set -o pipefail; ls -1 /var/backups/compose-app/shop | wc -l
       args:

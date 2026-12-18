@@ -265,9 +265,10 @@
     cd {{ compose_app_project | quote }}
     dir={{ (_compose_app_dumps_dir ~ '/' ~ compose_app_stack.name) | quote }}
     file="$dir/$(date -u +%Y%m%dT%H%M%S.%NZ).zst"
+    # A failed dump leaves nothing behind.
+    trap 'rm -f "$file.partial"' EXIT
     ( {{ compose_app_stack.dump }} ) | zstd -q -o "$file.partial"
     if [ "$(zstd -dc "$file.partial" | head -c 1 | wc -c)" -eq 0 ]; then
-      rm -f "$file.partial"
       echo "the dump printed nothing" >&2
       exit 1
     fi
