@@ -95,6 +95,8 @@
     recurse: true
     hidden: true
     follow: true
+    # A symlinked file is a link to find, and arrives on the host as the file it points to.
+    file_type: any
   loop: "{{ compose_app_files_src }}"
   register: compose_app_files_wanted
 
@@ -115,7 +117,8 @@
     {%- set extra = [] -%}
     {%- for wanted in compose_app_files_wanted.results -%}
     {%-   set base = wanted.item | dirname -%}
-    {%-   set keep = wanted.files | map(attribute='path') | map('regex_replace', '^' ~ (base | regex_escape) ~ '/', '') | list -%}
+    {%-   set keep = wanted.files | rejectattr('isdir') | map(attribute='path')
+              | map('regex_replace', '^' ~ (base | regex_escape) ~ '/', '') | list -%}
     {%-   for present in compose_app_files_present.results[loop.index0].files -%}
     {%-     set relative = present.path | regex_replace('^' ~ (compose_app_project | regex_escape) ~ '/', '') -%}
     {%-     if not present.isdir and relative not in keep -%}
