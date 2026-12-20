@@ -14,11 +14,11 @@
       delegate_to: localhost
       run_once: true
       ansible.builtin.command: >-
-        docker run --detach --name compose-app-registry --network {{ molecule_network }} --ip 10.89.97.5
+        docker run --detach --name compose-app-test-registry --network {{ molecule_network }} --ip 10.89.97.5
         --volume {{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/registry:/auth:ro
         --env REGISTRY_AUTH=htpasswd --env REGISTRY_AUTH_HTPASSWD_REALM=molecule
         --env REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd
-        docker.io/library/registry:3
+        registry:3
       changed_when: true
 
     # systemd as PID 1, the way a server runs; python3 for Ansible. Privileged, for Docker inside, with its storage on

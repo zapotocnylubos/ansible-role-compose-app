@@ -29,10 +29,10 @@ all:
             wait_timeout: 120
       hosts:
         trixie:
-          container_name: compose-app-trixie
+          container_name: compose-app-test-trixie
           container_ip: 10.89.97.13
-          molecule_image: docker.io/library/debian:13
+          molecule_image: debian:13
         noble:
-          container_name: compose-app-noble
+          container_name: compose-app-test-noble
           container_ip: 10.89.97.24
-          molecule_image: docker.io/library/ubuntu:24.04
+          molecule_image: ubuntu:24.04

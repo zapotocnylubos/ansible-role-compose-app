@@ -29,7 +29,11 @@ scenario:
     - destroy
     - create
     - prepare
+    # Check mode on a fresh host, before the role has run.
+    - check
     - converge
     - idempotence
+    # Check mode on the converged host, which must find nothing to change.
+    - check
     - verify
     - destroy

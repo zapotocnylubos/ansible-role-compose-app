@@ -5,7 +5,7 @@
   tasks:
     - name: Remove the containers
       delegate_to: localhost
-      ansible.builtin.command: docker rm --force --volumes compose-app-trixie compose-app-noble compose-app-registry
+      ansible.builtin.command: docker rm --force --volumes compose-app-test-trixie compose-app-test-noble compose-app-test-registry
       changed_when: true
       failed_when: false
 

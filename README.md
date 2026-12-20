@@ -160,14 +160,19 @@ deploy to this role. It gets the same secrets, dump, health wait, port rule and 
 Such a stack has no marker and is never removed by `compose_app_stacks`; a stack of the same name in that list is
 refused. A relative path in its `compose` or `files` is relative to the playbook, so a calling role passes absolute
 ones. The compose template is rendered here with the calling role's variables, which Ansible shares unless
-`private_role_vars` is on. `recreate` is `always` when files the calling
-role rendered and mounts changed, so every service is recreated; `never` when its compose file carries a hash of what
-each service mounts (a label), so Compose itself recreates exactly the services concerned; `auto` otherwise.
+`private_role_vars` is on.
 
-## Rolling back
+`recreate` is `auto` unless the calling role says otherwise: every service is recreated when a secret or a file this
+role wrote changed, since a running container keeps the file it mounted. `never` only when the compose file's labels
+carry a hash of everything each service mounts, the secrets and files handed to this role included, so Compose itself
+recreates exactly the services concerned; a secret left out of the labels would then never reach its container.
+`always` recreates every service, for files the calling role rendered and mounts itself.
 
-The way back is the same as the way forward. Revert the commit that changed the image tag (or the template variable)
-and apply. The previous image is still in the registry.
+## Upgrading and rolling back
+
+An upgrade is a new image tag in the compose file (or its template variable), applied: the role dumps the running
+stack's data first, then recreates the services that changed. The way back is the same. Revert the commit that
+changed the image tag and apply. The previous image is still in the registry.
 
 When the new version changed the data too, restore the dump taken before the deploy. For PostgreSQL:
 
@@ -241,14 +246,17 @@ bin/setup                   # the pinned tools in .venv, and the collections
 ```
 
 Molecule boots Debian 13 and Ubuntu 24.04 containers with systemd and installs Docker with the docker role. It also
-runs a registry that wants a password. Nothing is pulled from Docker Hub but the registry itself. The tests cover:
-- a stack with a proxy, a job, a database volume, a secret and a bind-mounted directory;
+runs a registry that wants a password. Nothing is pulled from Docker Hub but the registry itself. Check mode runs on
+the fresh hosts and on the converged ones. The tests cover:
+- a stack with a proxy, a job, a database volume, a secret and a bind-mounted directory with a symlinked file;
 - the secret read by a container running as another user, and refused to an unprivileged host user;
 - a rotated secret and a deleted file reaching the stack;
+- a run that fails at the dump, leaving no partial dump, and the next run still dumping and recreating;
 - four deploys of new and old image tags, each after a dump, keeping three, with the data surviving;
 - drift checks, clean and with a stopped service;
 - a refused public port, a stack that never becomes healthy (with its logs in the failure), and a refused empty
   list;
+- a stack another role deploys, which the host-wide list never marks or removes;
 - removing a stack while keeping its data, and logging out of a registry.
 
 ## License

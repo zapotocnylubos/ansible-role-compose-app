@@ -7,8 +7,9 @@
     compose_app_pending: "{{ compose_app_stack.dir | default(compose_app_dir ~ '/' ~ compose_app_stack.name) }}/.compose-app-pending"
     compose_app_compose_src: >-
       {{ compose_app_stack.compose if compose_app_stack.compose is abs else playbook_dir ~ '/' ~ compose_app_stack.compose }}
-    # A calling role says when to recreate: always (files it rendered and mounts changed), never (its compose file
-    # carries hashes of what it mounts, so Compose recreates exactly the services concerned), or auto.
+    # A calling role says when to recreate: always (files it rendered and mounts changed), never (its compose file's
+    # labels hash everything each service mounts, this role's secrets and files included, so Compose recreates exactly
+    # the services concerned), or auto (every service when a secret or file this role wrote changed).
     compose_app_caller_changed: "{{ compose_app_stack.recreate | default('auto') == 'always' }}"
     compose_app_mounts_tracked: "{{ compose_app_stack.recreate | default('auto') == 'never' }}"
     compose_app_files_src: >-

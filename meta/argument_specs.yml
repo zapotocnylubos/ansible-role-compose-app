@@ -111,5 +111,7 @@ argument_specs:
               - always
               - never
             description:
-              - always when files the calling role rendered and mounts changed; never when its compose file carries hashes
-                of what it mounts, so Compose recreates exactly the services concerned; auto otherwise.
+              - auto recreates every service when a secret or a file this role wrote changed. never only when the compose
+                file's labels hash everything each service mounts, this role's secrets and files included, so Compose
+                recreates exactly the services concerned. always when files the calling role rendered and mounts
+                changed.
