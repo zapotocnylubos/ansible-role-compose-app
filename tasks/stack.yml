@@ -273,9 +273,9 @@
   changed_when: false
   check_mode: false
 
-# Before a change to a running stack, its data as the project's own command prints it (R2). A failed or empty dump
-# stops the deploy. The newest few stay next to the stack: the backup role's job, which can run the same command, is
-# the copy that counts.
+# Before a change to a running stack, its data as the project's own command prints it (R2). A failed, empty or hung
+# dump stops the deploy. The newest few stay next to the stack: the backup role's job, which can run the same command,
+# is the copy that counts.
 - name: Dump the data of {{ compose_app_stack.name }}
   ansible.builtin.shell: |
     set -euo pipefail
@@ -284,7 +284,18 @@
     file="$dir/$(date -u +%Y%m%dT%H%M%S.%NZ).zst"
     # A failed dump leaves nothing behind.
     trap 'rm -f "$file.partial"' EXIT
-    ( {{ compose_app_stack.dump }} ) | zstd -q -o "$file.partial"
+    # A dump that hangs, on a database that stopped answering, would hold the deploy for good: it is stopped, and
+    # killed if it ignores that.
+    status=0
+    timeout --kill-after=10 {{ _compose_app_dump_timeout }} bash -euo pipefail -c {{ compose_app_stack.dump | quote }} \
+      | zstd -q -o "$file.partial" || status=$?
+    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+      echo "The dump of {{ compose_app_stack.name }} did not finish within {{ _compose_app_dump_timeout }} seconds and" \
+        "was stopped. Check that its database answers, and what the dump command waits for. A dump it ran in a" \
+        "container may still run there: see docker compose top." >&2
+      exit 1
+    fi
+    [ "$status" -eq 0 ] || exit "$status"
     if [ "$(zstd -dc "$file.partial" | head -c 1 | wc -c)" -eq 0 ]; then
       echo "the dump printed nothing" >&2
       exit 1

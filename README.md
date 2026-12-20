@@ -16,9 +16,10 @@ every service is healthy. From one server to a fleet, after
   compose file mounts through `secrets:`, never a value in `environment`. A container reads it whatever user it
   runs as. Nobody else on the host can. A rotated secret reaches the containers: the role recreates them.
 - **A dump before every change** of a running stack: a new compose file, secret or file. It runs the project's own
-  command (`pg_dump`, `mysqldump`, …). A failed or empty dump stops the deploy. The newest three stay next to the
-  stack, as the way back. A change is remembered until a deploy succeeds, so a run stopped by a failed dump or an
-  unhealthy service leaves the next run to dump and deploy in full.
+  command (`pg_dump`, `mysqldump`, …). A failed or empty dump stops the deploy, and so does one still running after
+  an hour, with the stack named. The newest three stay next to the stack, as the way back. A change is remembered
+  until a deploy succeeds, so a run stopped by a failed dump or an unhealthy service leaves the next run to dump and
+  deploy in full.
 - **Health is waited for.** A deploy succeeds only when every service with a healthcheck is healthy. When one is
   not, it fails and shows `docker compose ps` and the last log lines.
 - **One port rule checked at deploy.** Only the proxy publishes on every address. A database published as a bare
@@ -44,7 +45,7 @@ every service is healthy. From one server to a fleet, after
 roles:
   - name: zapotocnylubos.compose_app
     src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
-    version: v1.0.0
+    version: v1.0.1
 collections:
   - name: community.docker
     version: 5.4.2
@@ -174,14 +175,43 @@ An upgrade is a new image tag in the compose file (or its template variable), ap
 stack's data first, then recreates the services that changed. The way back is the same. Revert the commit that
 changed the image tag and apply. The previous image is still in the registry.
 
-When the new version changed the data too, restore the dump taken before the deploy. For PostgreSQL:
+When the new version changed the data too, the way back is the dump the upgrade's first run took, which holds the
+data from before it. Copy it aside right away: only the newest three are kept, and every later deploy of the stack,
+a retry or the rollback, takes another. The dumps are root's, named by the UTC time they were taken, such as
+`20261218T120000.123456789Z.zst`, so the one wanted is the first named after the upgrade's first run started:
 
 ```sh
-cd /srv/shop
-ls -1t /var/backups/compose-app/shop/            # the newest is from just before the deploy
-zstd -dc /var/backups/compose-app/shop/20261218T120000Z.zst \
-  | docker compose exec -T database psql -U shop shop
+sudo ls -l /var/backups/compose-app/shop/
+started=20261218T120000         # when the upgrade's first run started, UTC
+dump=$(sudo ls -1 /var/backups/compose-app/shop/ | awk -v t="$started" '$0 >= t' | head -1)
+sudo cp "/var/backups/compose-app/shop/$dump" /root/shop-before-upgrade.zst
 ```
+
+The one picked is surely the upgrade's first only while a dump named before `started` is still listed. When none is,
+the first may have been rotated away, and the one picked holds the new version's data: do not restore it.
+
+Restore it before rolling back, so the old version does not start on the new version's data. For PostgreSQL 15 or
+later, empty the schema in the same transaction, so a table or column only the new version made goes too and nothing
+of it blocks the restore. The schema is made again with its default owner and grants, and the dump, a plain
+`pg_dump`, fills it. This covers a database whose objects are all in `public`, restored by a superuser or the owner
+of every object, as `POSTGRES_USER` is in the official image. Any other dump fails as a whole and leaves the data as
+it was; a schema other than `public` that only the new version made stays.
+
+```sh
+sudo docker compose --project-directory /srv/shop stop app
+( echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION pg_database_owner;'
+  echo 'GRANT USAGE ON SCHEMA public TO PUBLIC;'
+  sudo zstd -dc /root/shop-before-upgrade.zst ) \
+  | sudo docker compose --project-directory /srv/shop exec -T database \
+      psql -U shop -v ON_ERROR_STOP=1 --single-transaction shop
+```
+
+Then revert the image tag and apply: the rollback dumps the restored data and starts `app` on the old image.
+
+When `psql` cannot reach `database` at the restore, because the new version left it broken, roll back first. Stop the
+stack (`sudo docker compose --project-directory /srv/shop stop`), since a stack with nothing running is not dumped,
+and apply the rollback. Here, and only here, `app` starts on the new version's data for a moment, and the deploy may
+fail its health wait; the role then keeps the deploy pending. Stop `app` again, restore as above, and apply once more.
 
 A dump is taken whenever the compose file, a secret or a file changes and the stack runs. That includes a change that
 does not touch the data, such as a memory limit. The dump runs against the new compose file and after the new secrets
@@ -251,13 +281,18 @@ the fresh hosts and on the converged ones. The tests cover:
 - a stack with a proxy, a job, a database volume, a secret and a bind-mounted directory with a symlinked file;
 - the secret read by a container running as another user, and refused to an unprivileged host user;
 - a rotated secret and a deleted file reaching the stack;
-- a run that fails at the dump, leaving no partial dump, and the next run still dumping and recreating;
+- a run that fails at the dump, and one whose dump hangs past its timeout, named in the failure, each leaving no
+  partial dump and the containers as they were, and the next run still dumping and recreating;
 - four deploys of new and old image tags, each after a dump, keeping three, with the data surviving;
+- an upgrade that changes the data and is deployed again, its first dump found and copied aside as above, restored,
+  and rolled back;
 - drift checks, clean and with a stopped service;
 - a refused public port, a stack that never becomes healthy (with its logs in the failure), and a refused empty
   list;
 - a stack another role deploys, which the host-wide list never marks or removes;
-- removing a stack while keeping its data, and logging out of a registry.
+- removing a stack while keeping its data, and logging out of a registry;
+- at the end, past twice the health interval, every container healthy or a job exited with 0, none restarted and
+  none killed for memory.
 
 ## License
 

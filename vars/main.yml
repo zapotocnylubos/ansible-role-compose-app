@@ -4,6 +4,8 @@
 _compose_app_secrets_dir: /etc/compose-app
 _compose_app_dumps_dir: /var/backups/compose-app
 _compose_app_dumps_keep: 3
+# Seconds a dump may take before it is stopped and the deploy fails.
+_compose_app_dump_timeout: 3600
 _compose_app_name_pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
 _compose_app_stack_keys:
   - name

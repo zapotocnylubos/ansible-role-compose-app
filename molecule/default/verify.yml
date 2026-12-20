@@ -117,6 +117,40 @@
               - verify_partial.files | length == 0
             quiet: true
 
+    # A dump that hangs is stopped at its timeout, and the deploy fails naming the stack; nothing changes in the
+    # containers, nothing is left behind, and the next run still dumps and recreates.
+    - name: Apply the role while the dump hangs
+      block:
+        - name: Apply the role with a dump that sleeps past its timeout
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            shop_api_key: key-three
+            shop_dump: sleep 60
+            _compose_app_dump_timeout: 2
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed without its dump
+      rescue:
+        - name: Read the secret in the container and what the hung dump left
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            {{ compose }} exec -T proxy /busybox cat /run/secrets/api_key; echo;
+            find /var/backups/compose-app/shop -name '*.partial' | wc -l
+          args:
+            executable: /bin/bash
+          register: verify_after_hang
+          changed_when: false
+
+        - name: Check the failure, and that it changed nothing
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.stderr | default('') is search('The dump of shop did not finish within 2 seconds')
+              - verify_after_hang.stdout_lines == ['key-two', '0']
+            fail_msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg) }} {{ verify_after_hang.stdout_lines }}"
+            quiet: true
+
     - name: Count the dumps before the next run
       ansible.builtin.shell: set -o pipefail; ls -1 /var/backups/compose-app/shop | wc -l
       args:
@@ -192,6 +226,76 @@
           - verify_dumps.stdout_lines[5] == 'changed'
         fail_msg: "{{ verify_dumps.stdout_lines }}"
         quiet: true
+
+    # The README's way back. Data no dump so far holds, an upgrade that changes it and is deployed again, then the
+    # upgrade's first dump found by its time and copied aside, restored, and the image rolled back: the README's
+    # commands, with the stub's own restore in place of psql.
+    - name: Write data no dump holds yet
+      ansible.builtin.command: "{{ compose }} exec -T database /busybox sh -c 'echo before-1.1 > /data/db.txt'"
+      changed_when: true
+
+    - name: Note when the upgrade starts
+      ansible.builtin.shell: sleep 1; date -u +%Y%m%dT%H%M%S
+      register: verify_started
+      changed_when: false
+
+    - name: Upgrade to a new image
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        shop_api_key: key-two
+        shop_tag: "1.1"
+
+    - name: Change the data, as the new version would
+      ansible.builtin.command: "{{ compose }} exec -T database /busybox sh -c 'echo migrated-by-1.1 > /data/db.txt'"
+      changed_when: true
+
+    - name: Deploy the new version again, which takes another dump
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        shop_api_key: key-four
+        shop_tag: "1.1"
+
+    - name: Copy the upgrade's first dump aside, and restore it, as the README does
+      ansible.builtin.shell: |
+        set -euo pipefail
+        started={{ verify_started.stdout }}
+        dump=$(sudo ls -1 /var/backups/compose-app/shop/ | awk -v t="$started" '$0 >= t' | head -1)
+        sudo cp "/var/backups/compose-app/shop/$dump" /root/shop-before-upgrade.zst
+        sudo docker compose --project-directory /srv/shop stop proxy
+        sudo zstd -dc /root/shop-before-upgrade.zst \
+          | sudo docker compose --project-directory /srv/shop exec -T database /busybox sh -c 'cat > /data/db.txt'
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Roll back to the old image
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        shop_api_key: key-two
+        shop_tag: "1.0"
+
+    - name: Read the restored data and the proxy
+      ansible.builtin.shell: >-
+        {{ compose }} exec -T database /busybox cat /data/db.txt;
+        {{ compose }} ps --format '{{ '{{' }}.Service{{ '}}' }} {{ '{{' }}.Image{{ '}}' }} {{ '{{' }}.Health{{ '}}' }}' proxy
+      register: verify_restored
+      changed_when: false
+
+    - name: Check that the data from before the upgrade is back, under the old image
+      ansible.builtin.assert:
+        that:
+          - verify_restored.stdout_lines[0] == 'before-1.1'
+          - verify_restored.stdout_lines[1] == 'proxy ' ~ registry ~ '/molecule/busybox:1.0 healthy'
+        fail_msg: "{{ verify_restored.stdout_lines }}"
+        quiet: true
+
+    - name: Remove the copy
+      ansible.builtin.file:
+        path: /root/shop-before-upgrade.zst
+        state: absent
 
     - name: Apply the inventory's own values again
       ansible.builtin.include_role:
@@ -411,4 +515,61 @@
       ansible.builtin.assert:
         that:
           - verify_entry_alive.stdout | length > 0
+        quiet: true
+
+# Every test stack's containers, after twice their health interval (2s): the long-running ones healthy, or running
+# when they have no healthcheck, the jobs exited with 0, and none restarted or killed for memory. The sick stack is
+# left out: it is meant to be unhealthy.
+- name: Verify that the containers stay healthy
+  hosts: hosts_under_test
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wait past twice the health interval
+      ansible.builtin.wait_for:
+        timeout: 5
+
+    - name: Read the state of every test stack's containers
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        docker ps --all --quiet --filter label=com.docker.compose.project
+        | xargs -r docker inspect --format
+        '{{ '{{' }}index .Config.Labels "com.docker.compose.project"{{ '}}' }}
+        {{ '{{' }}.Name{{ '}}' }} {{ '{{' }}.State.Status{{ '}}' }} {{ '{{' }}.State.ExitCode{{ '}}' }}
+        {{ '{{' }}if .State.Health{{ '}}' }}{{ '{{' }}.State.Health.Status{{ '}}' }}{{ '{{' }}else{{ '}}' }}none{{ '{{' }}end{{ '}}' }}
+        {{ '{{' }}.RestartCount{{ '}}' }} {{ '{{' }}.State.OOMKilled{{ '}}' }}'
+        | grep -v '^sick '
+      args:
+        executable: /bin/bash
+      register: verify_containers
+      changed_when: false
+
+    - name: Check every container
+      vars:
+        unwell: >-
+          {{ verify_containers.stdout_lines
+             | reject('match', '^[^ ]+ [^ ]+ running 0 (healthy|none) 0 false$')
+             | reject('match', '^[^ ]+ [^ ]+ exited 0 none 0 false$') | list }}
+      ansible.builtin.assert:
+        that:
+          - verify_containers.stdout_lines | length > 0
+          - unwell | length == 0
+        fail_msg: "{{ unwell }} of {{ verify_containers.stdout_lines }}"
+        quiet: true
+
+    - name: Read the restarts of the test hosts and the registry
+      delegate_to: localhost
+      run_once: true
+      ansible.builtin.command: >-
+        docker inspect --format '{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}.RestartCount{{ '}}' }} {{ '{{' }}.State.OOMKilled{{ '}}' }}'
+        compose-app-test-trixie compose-app-test-noble compose-app-test-registry
+      register: verify_hosts
+      changed_when: false
+
+    - name: Check that none restarted or ran out of memory
+      run_once: true
+      ansible.builtin.assert:
+        that:
+          - verify_hosts.stdout_lines | reject('search', ' 0 false$') | list | length == 0
+        fail_msg: "{{ verify_hosts.stdout_lines }}"
         quiet: true

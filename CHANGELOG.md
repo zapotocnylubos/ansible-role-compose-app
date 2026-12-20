@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 (2026-12-20)
+
+- A dump still running after an hour is stopped and fails the deploy, naming the stack; a hung dump used to hold the
+  deploy for good. A stack whose dump rightly takes longer now fails its deploy. Only the command on the host is
+  stopped: a dump it ran in a container, such as `docker compose exec`, may still run there.
+- The README's restore works on a database the new version migrated: it picks the upgrade's first dump by its time
+  and copies it aside, runs with `sudo`, and empties the schema in the same transaction before the dump fills it.
+  Dumps already on disk restore this way, a plain `pg_dump` included.
+- The upgrade itself changes nothing on a running host.
+
 ## 1.0.0 (2026-12-18)
 
 - `tasks_from: deploy` for another role's own stack, with `dir` and `recreate`; `public` for services besides the
