@@ -474,6 +474,23 @@
             fail_msg: "{{ ansible_failed_result.msg }}"
             quiet: true
 
+    - name: Read what the refused stack left
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /srv/bad
+        - /etc/compose-app/bad
+        - /var/backups/compose-app/bad
+      register: verify_bad_left
+
+    # Refused before anything is written, its directories included.
+    - name: Check that it left nothing
+      ansible.builtin.assert:
+        that:
+          - verify_bad_left.results | selectattr('stat.exists') | list | length == 0
+        fail_msg: "{{ verify_bad_left.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+        quiet: true
+
     - name: Deploy a stack that never becomes healthy
       block:
         - name: Apply the role with the sick stack
@@ -518,14 +535,119 @@
             fail_msg: "{{ ansible_failed_result.msg }}"
             quiet: true
 
+    - name: Read what the refused stack left
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /srv/misnamed
+        - /etc/compose-app/misnamed
+        - /var/backups/compose-app/misnamed
+      register: verify_misnamed_left
+
+    - name: Check that it left nothing
+      ansible.builtin.assert:
+        that:
+          - verify_misnamed_left.results | selectattr('stat.exists') | list | length == 0
+        fail_msg: "{{ verify_misnamed_left.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+        quiet: true
+
+    # Its services come from a file of its own directories: checked once they are copied, before its compose file is
+    # written. Deployed the way another role would, so the listed stacks stay.
+    - name: Deploy a stack whose included file publishes a port on every address
+      block:
+        - name: Apply the role with the stack
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+            tasks_from: deploy
+          vars:
+            compose_app_stack:
+              name: included
+              compose: files/included/compose.yml.j2
+              files:
+                - files/included/parts
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed a port from an included file
+      rescue:
+        - name: Check the refusal
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('Bind api \\(9000:80\\) to an address')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+
+    - name: Read whether its compose file was written
+      ansible.builtin.stat:
+        path: /srv/included/compose.yml
+      register: verify_included_compose
+
     - name: Remove what the refused stack left
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
-        - /srv/misnamed
-        - /etc/compose-app/misnamed
-        - /var/backups/compose-app/misnamed
+        - /srv/included
+        - /etc/compose-app/included
+        - /var/backups/compose-app/included
+
+    - name: Check that its compose file was not written
+      ansible.builtin.assert:
+        that:
+          - not verify_included_compose.stat.exists
+        quiet: true
+
+    # A new stack whose directory already holds a .env file: refused before its secrets are written.
+    - name: Deploy a new stack with a .env file in its directory
+      block:
+        - name: Make the directory where the stack will live
+          ansible.builtin.file:
+            path: /srv/other
+            state: directory
+            mode: "0750"
+
+        - name: Write a .env file by hand where the stack will live
+          ansible.builtin.copy:
+            content: "TAG=other\n"
+            dest: /srv/other/.env
+            mode: "0644"
+
+        - name: Apply the role with the new stack
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            compose_app_stacks:
+              - name: other
+                compose: files/other/compose.yml.j2
+                secrets:
+                  token: not-written
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed past a .env file
+      rescue:
+        - name: Check the refusal
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('/srv/other/.env would change the compose file')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+
+    - name: Read whether its secrets were written
+      ansible.builtin.stat:
+        path: /etc/compose-app/other
+      register: verify_other_secrets
+
+    - name: Remove the .env file and its directory
+      ansible.builtin.file:
+        path: /srv/other
+        state: absent
+
+    - name: Check that its secrets were not written
+      ansible.builtin.assert:
+        that:
+          - not verify_other_secrets.stat.exists
+        quiet: true
 
     # Compose would read a .env file into the compose file.
     - name: Deploy a stack with a .env file in its directory
@@ -567,6 +689,19 @@
       ansible.builtin.assert:
         that:
           - verify_shop_alive.stdout | length > 0
+        quiet: true
+
+    - name: Read the setting from the stack's env file
+      ansible.builtin.command: >-
+        docker inspect --format '{{ '{{' }}range .Config.Env{{ '}}' }}{{ '{{' }}println .{{ '}}' }}{{ '{{' }}end{{ '}}' }}'
+        shop-proxy-1
+      register: verify_env_file
+      changed_when: false
+
+    - name: Check that the env file reached the service
+      ansible.builtin.assert:
+        that:
+          - "'GREETING=from-env-file' in verify_env_file.stdout_lines"
         quiet: true
 
     - name: Apply an empty list on a host with stacks

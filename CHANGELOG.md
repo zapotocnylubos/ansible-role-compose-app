@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.3 (2026-12-21)
+
+- A `.env` file in a stack's directory, a compose file naming another project, and a port published on every address
+  are refused before anything of the stack is written. Its secrets, files and compose file used to be written first,
+  and stayed on the host after the refusal. A compose file that includes or extends another file, which may be in
+  the stack's directories, is checked once those are copied, still before the compose file is written.
+
 ## 1.0.2 (2026-12-21)
 
 - A compose file whose `name:` is not the stack's name is refused, as the README has always said. It used to be

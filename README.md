@@ -23,7 +23,9 @@ every service is healthy. From one server to a fleet, after
 - **Health is waited for.** A deploy succeeds only when every service with a healthcheck is healthy. When one is
   not, it fails and shows `docker compose ps` and the last log lines.
 - **One port rule checked at deploy.** Only the proxy publishes on every address. A database published as a bare
-  `5432:5432`, which Docker opens past the host's firewall, is refused with the service named.
+  `5432:5432`, which Docker opens past the host's firewall, is refused with the service named, before anything of
+  the stack is written; for a compose file that includes or extends another file, once the stack's directories are
+  copied, before the compose file is.
 - **Drift is visible.** Check mode reports a changed compose file, secret or file, and a stopped or removed
   container, or one replaced from another configuration, so a scheduled `--check` finds what was changed by hand. The
   next apply puts each back as the inventory has it.
@@ -46,7 +48,7 @@ every service is healthy. From one server to a fleet, after
 roles:
   - name: zapotocnylubos.compose_app
     src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
-    version: v1.0.2
+    version: v1.0.3
 collections:
   - name: community.docker
     version: 5.4.2
@@ -288,7 +290,8 @@ bin/setup                   # the pinned tools in .venv, and the collections
 Molecule boots Debian 13 and Ubuntu 24.04 containers with systemd and installs Docker with the docker role. It also
 runs a registry that wants a password. Nothing is pulled from Docker Hub but the registry itself. Check mode runs on
 the fresh hosts and on the converged ones. The tests cover:
-- a stack with a proxy, a job, a database volume, a secret and a bind-mounted directory with a symlinked file;
+- a stack with a proxy, a job, a database volume, a secret, an env file and a bind-mounted directory with a symlinked
+  file;
 - the secret read by a container running as another user, and refused to an unprivileged host user;
 - a rotated secret and a deleted file reaching the stack;
 - the registry's credentials readable by root only;
@@ -301,8 +304,10 @@ the fresh hosts and on the converged ones. The tests cover:
 - a stack stopped as a whole, deployed on a new image without a dump;
 - drift checks, clean, and with a stopped, removed and replaced container, an edited compose file, secret and file,
   each reported by check mode and put right by the next apply;
-- a refused public port and `network_mode: host`, a compose file naming another project, a `.env` file, a stack that
-  never becomes healthy (with its logs in the failure), and a refused empty list;
+- a refused public port and `network_mode: host`, a compose file naming another project, and a `.env` file, in a new
+  stack's directory or a running one's, each refused before the stack's directories or secrets are written, and a
+  port published by a file the compose file includes, refused before the compose file is written; a stack
+  that never becomes healthy (with its logs in the failure), and a refused empty list;
 - a stack another role deploys, which the host-wide list never marks or removes, and one of a listed stack's name,
   refused;
 - removing a stack while keeping its data, and logging out of a registry;

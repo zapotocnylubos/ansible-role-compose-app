@@ -15,6 +15,9 @@ services:
       - /srv/www
     ports:
       - 8081:8080
+    # From the stack's own files, which a fresh host does not have yet when the role reads the compose file.
+    env_file:
+      - ./www/proxy.env
     volumes:
       - ./www:/srv/www:ro
     secrets:

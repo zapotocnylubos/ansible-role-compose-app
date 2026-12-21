@@ -1,0 +1,52 @@
+---
+# The compose file as it will be written, read from stdin with the stack's directory as the project's, and without the
+# env files its own directories may not hold yet. no_log: a value placed in environment would be printed with the
+# configuration. Without --project-name, which would override it, the name read is the compose file's own, as a command
+# run in the stack's directory sees it.
+- name: Read the configuration of {{ compose_app_stack.name }}
+  ansible.builtin.command: >-
+    docker compose --project-directory {{ compose_app_project }} --file - config --format json --no-env-resolution
+  args:
+    stdin: "{{ compose_app_rendered }}"
+  register: compose_app_config
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Check the compose file's name, {{ compose_app_stack.name }}
+  ansible.builtin.assert:
+    that:
+      - (compose_app_config.stdout | from_json).name == compose_app_stack.name
+    fail_msg: >-
+      The compose file of {{ compose_app_stack.name }} names its project
+      {{ (compose_app_config.stdout | from_json).name }}; set its `name:` to {{ compose_app_stack.name }}, the stack's name.
+    quiet: true
+
+# The one rule checked at deploy: a bare "5432:5432" publishes a database past the host's firewall. Only the proxy,
+# by name or by image, and the services the stack lists in public publish on every address (C15).
+- name: Check the published ports of {{ compose_app_stack.name }}
+  vars:
+    services: "{{ (compose_app_config.stdout | from_json).services }}"
+    exposed: >-
+      {%- set found = [] -%}
+      {%- for name, service in services.items() -%}
+      {%-   if not (name == 'proxy' or name in compose_app_stack.public | default([])
+                  or service.image | default('') is search('(^|/)caddy(:|@|$)')) -%}
+      {%-     if service.network_mode | default('') == 'host' -%}
+      {%-       set _ = found.append(name ~ ' (network_mode: host)') -%}
+      {%-     endif -%}
+      {%-     for port in service.ports | default([]) -%}
+      {%-       if port.host_ip | default('') is match('^(|[0.]+|[0:\[\]]+)$') -%}
+      {%-         set _ = found.append(name ~ ' (' ~ port.published | default('random') ~ ':' ~ port.target ~ ')') -%}
+      {%-       endif -%}
+      {%-     endfor -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ found }}
+  ansible.builtin.assert:
+    that:
+      - exposed | length == 0
+    fail_msg: >-
+      In {{ compose_app_stack.name }}, only the proxy and the services in public publish on every address. Bind {{ exposed | join(', ') }} to an
+      address, such as 127.0.0.1:5432:5432.
+    quiet: true

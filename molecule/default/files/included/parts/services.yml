@@ -1,0 +1,6 @@
+services:
+  # Not the proxy, yet published on every address.
+  api:
+    image: busybox:1.0
+    ports:
+      - 9000:80
