@@ -12,7 +12,8 @@
         {{ compose }} ps --all --format '{{ '{{' }}.Service{{ '}}' }} {{ '{{' }}.State{{ '}}' }} {{ '{{' }}.Health{{ '}}' }}' | sort;
         {{ compose }} exec -T proxy /busybox cat /run/secrets/api_key; echo;
         {{ compose }} exec -T proxy /busybox id -u;
-        {{ compose }} exec -T database /busybox cat /data/migrated
+        {{ compose }} exec -T database /busybox cat /data/migrated; echo;
+        stat -c 'credentials %U %a' /root/.docker/config.json
       args:
         executable: /bin/bash
       register: verify_stack
@@ -47,6 +48,7 @@
           # The secret reaches a container running as another user, and nobody on the host.
           - "'1234' in verify_stack.stdout_lines"
           - "'migrated' in verify_stack.stdout_lines"
+          - "'credentials root 600' in verify_stack.stdout_lines"
           - verify_secret_host.rc != 0
           - verify_page.content is search('<h1>shop</h1>')
           - verify_link.content is search('<h1>shop</h1>')
@@ -115,6 +117,38 @@
           ansible.builtin.assert:
             that:
               - verify_partial.files | length == 0
+            quiet: true
+
+    # A dump that succeeds but prints nothing is no way back: it stops the deploy too.
+    - name: Apply the role while the dump prints nothing
+      block:
+        - name: Apply the role with an empty dump
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            shop_api_key: key-three
+            shop_dump: "true"
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed after an empty dump
+      rescue:
+        - name: Read the secret in the container and what the empty dump left
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            {{ compose }} exec -T proxy /busybox cat /run/secrets/api_key; echo;
+            find /var/backups/compose-app/shop -name '*.partial' | wc -l
+          args:
+            executable: /bin/bash
+          register: verify_after_empty
+          changed_when: false
+
+        - name: Check the failure, and that it changed nothing
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.stderr | default('') is search('the dump printed nothing')
+              - verify_after_empty.stdout_lines == ['key-two', '0']
+            fail_msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg) }} {{ verify_after_empty.stdout_lines }}"
             quiet: true
 
     # A dump that hangs is stopped at its timeout, and the deploy fails naming the stack; nothing changes in the
@@ -301,6 +335,47 @@
       ansible.builtin.include_role:
         name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
 
+    # The README's rollback when the database is broken: a stack with nothing running is not dumped, and the deploy
+    # starts it on the image applied.
+    - name: Stop the whole stack, and count the dumps
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        sudo docker compose --project-directory /srv/shop stop;
+        ls -1 /var/backups/compose-app/shop | tr '\n' ' '
+      args:
+        executable: /bin/bash
+      register: verify_stopped_dumps
+      changed_when: true
+
+    - name: Apply another image to the stopped stack
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        shop_tag: "1.1"
+
+    - name: Read the dumps and the proxy after it
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        ls -1 /var/backups/compose-app/shop | tr '\n' ' '; echo;
+        {{ compose }} ps --format '{{ '{{' }}.Image{{ '}}' }} {{ '{{' }}.Health{{ '}}' }}' proxy | sed 's/.*://'
+      args:
+        executable: /bin/bash
+      register: verify_stopped_deploy
+      changed_when: false
+
+    - name: Check that it took no dump and runs the image applied
+      ansible.builtin.assert:
+        that:
+          - verify_stopped_deploy.stdout_lines | length == 2
+          - verify_stopped_deploy.stdout_lines[0] | trim == verify_stopped_dumps.stdout | trim
+          - verify_stopped_deploy.stdout_lines[1] == '1.1 healthy'
+        fail_msg: "{{ verify_stopped_dumps.stdout }} {{ verify_stopped_deploy.stdout_lines }}"
+        quiet: true
+
+    - name: Apply the inventory's own values once more
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
 - name: Verify drift detection
   hosts: hosts_under_test
   become: true
@@ -321,30 +396,56 @@
       register: verify_clean
       changed_when: false
 
-    - name: Stop a service by hand
-      ansible.builtin.command: docker compose --project-name shop stop proxy
-      changed_when: true
-
-    - name: Run the converge in check mode again
-      delegate_to: localhost
-      become: false
-      ansible.builtin.command: "{{ playbook }}"
-      register: verify_drift
-      changed_when: false
-
-    - name: Check that only the stopped service shows
+    - name: Check that the converged host shows no drift
       ansible.builtin.assert:
         that:
           - >-
             verify_clean.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=0 ')
-          - >-
-            verify_drift.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=[1-9]')
-        fail_msg: "{{ verify_clean.stdout_lines[-12:] + verify_drift.stdout_lines[-12:] }}"
+        fail_msg: "{{ verify_clean.stdout_lines[-12:] }}"
         quiet: true
 
-    - name: Bring it back
-      ansible.builtin.include_role:
-        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+    # Each change by hand the README names: a stopped, removed or replaced container (here one Compose made from an
+    # edited copy of the compose file, on another image), and an edited compose file, secret or copied file.
+    - name: Check that each change by hand shows, and that the next apply puts it right
+      ansible.builtin.include_tasks: tasks/drift.yml
+      loop:
+        - name: a stopped container
+          command: docker compose --project-name shop stop proxy
+        - name: a removed container
+          command: docker rm --force shop-proxy-1
+        - name: a replaced container
+          command: >-
+            set -euo pipefail;
+            sed 's/busybox:1.0/busybox:1.1/' /srv/shop/compose.yml > /root/drift.yml;
+            docker compose --project-name shop --project-directory /srv/shop --file /root/drift.yml
+            up --detach --no-deps --wait proxy;
+            rm /root/drift.yml;
+            docker compose --project-name shop ps proxy | grep -q busybox:1.1
+        - name: an edited compose file
+          command: >-
+            sed -i 's/max-file: "3"/max-file: "4"/' /srv/shop/compose.yml
+        - name: an edited secret
+          command: echo tampered > /etc/compose-app/shop/api_key
+        - name: an edited file
+          command: echo tampered > /srv/shop/www/index.html
+      loop_control:
+        loop_var: drift
+        label: "{{ drift.name }}"
+
+    - name: Run the converge in check mode once more
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command: "{{ playbook }}"
+      register: verify_clean_again
+      changed_when: false
+
+    - name: Check that nothing is left to put right
+      ansible.builtin.assert:
+        that:
+          - >-
+            verify_clean_again.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=0 ')
+        fail_msg: "{{ verify_clean_again.stdout_lines[-12:] }}"
+        quiet: true
 
 - name: Verify the refusals
   hosts: trixie
@@ -368,7 +469,8 @@
         - name: Check the refusal
           ansible.builtin.assert:
             that:
-              - ansible_failed_result.msg is search('Bind api \(9000:80\) to an address')
+              - >-
+                ansible_failed_result.msg is search('Bind api \(9000:80\), hostnet \(network_mode: host\) to an address')
             fail_msg: "{{ ansible_failed_result.msg }}"
             quiet: true
 
@@ -394,6 +496,65 @@
               - ansible_failed_result.msg is search('sick-service-log-line')
             fail_msg: "{{ ansible_failed_result.msg }}"
             quiet: true
+
+    - name: Deploy a stack whose compose file names another project
+      block:
+        - name: Apply the role with a stack named apart from its compose file
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+          vars:
+            compose_app_stacks:
+              - name: misnamed
+                compose: files/other/compose.yml.j2
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed a stack under another project's name
+      rescue:
+        - name: Check the refusal
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('The compose file of misnamed names its project other; set its `name:` to misnamed')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+
+    - name: Remove what the refused stack left
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /srv/misnamed
+        - /etc/compose-app/misnamed
+        - /var/backups/compose-app/misnamed
+
+    # Compose would read a .env file into the compose file.
+    - name: Deploy a stack with a .env file in its directory
+      block:
+        - name: Write a .env file by hand
+          ansible.builtin.copy:
+            content: "TAG=other\n"
+            dest: /srv/shop/.env
+            mode: "0644"
+
+        - name: Apply the role
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed past a .env file
+      rescue:
+        - name: Check the refusal
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('/srv/shop/.env would change the compose file')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+      always:
+        - name: Remove the .env file
+          ansible.builtin.file:
+            path: /srv/shop/.env
+            state: absent
 
     # Those runs listed only bad or sick, so shop, still running, would have been removed: they must not have got
     # that far for bad; for sick, removal comes after the deploy, which failed.
@@ -459,6 +620,28 @@
         fail_msg: "{{ verify_entry.stdout_lines }}"
         quiet: true
 
+    - name: Deploy a stack of a listed stack's name, the way another role would
+      block:
+        - name: Deploy shop through tasks_from deploy
+          ansible.builtin.include_role:
+            name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+            tasks_from: deploy
+          vars:
+            compose_app_stack:
+              name: shop
+              compose: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/files/entry/compose.yml.j2"
+
+        - name: The role should not have got here
+          ansible.builtin.fail:
+            msg: The role deployed a second stack named shop
+      rescue:
+        - name: Check the refusal
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.msg is search('shop is also a stack in compose_app_stacks')
+            fail_msg: "{{ ansible_failed_result.msg }}"
+            quiet: true
+
 - name: Verify removing a stack, and logging out
   hosts: noble
   become: true
@@ -515,6 +698,41 @@
       ansible.builtin.assert:
         that:
           - verify_entry_alive.stdout | length > 0
+        quiet: true
+
+    # The README's way to remove the last stack, which the role refuses to do through an empty list.
+    - name: Remove the last listed stack by hand, as the README does
+      ansible.builtin.shell: |
+        set -euo pipefail
+        sudo docker compose --project-directory /srv/other down
+        sudo rm /srv/other/compose.yml /srv/other/.compose-app
+        sudo rm -r /etc/compose-app/other
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Apply the role with no stacks
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+      vars:
+        compose_app_registries: []
+        compose_app_stacks: []
+
+    - name: Read what is left
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        docker compose --project-name other ps --all --quiet | wc -l;
+        docker compose --project-name entry ps --quiet web | wc -l
+      args:
+        executable: /bin/bash
+      register: verify_none_left
+      changed_when: false
+
+    - name: Check that the stack is gone and the other role's stack runs
+      ansible.builtin.assert:
+        that:
+          - verify_none_left.stdout_lines == ['0', '1']
+        fail_msg: "{{ verify_none_left.stdout_lines }}"
         quiet: true
 
 # Every test stack's containers, after twice their health interval (2s): the long-running ones healthy, or running

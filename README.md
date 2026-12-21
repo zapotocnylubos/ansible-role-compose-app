@@ -24,8 +24,9 @@ every service is healthy. From one server to a fleet, after
   not, it fails and shows `docker compose ps` and the last log lines.
 - **One port rule checked at deploy.** Only the proxy publishes on every address. A database published as a bare
   `5432:5432`, which Docker opens past the host's firewall, is refused with the service named.
-- **Drift is visible.** Check mode reports a changed compose file, secret or file, and a stopped or replaced
-  container, so a scheduled `--check` finds what was changed by hand.
+- **Drift is visible.** Check mode reports a changed compose file, secret or file, and a stopped or removed
+  container, or one replaced from another configuration, so a scheduled `--check` finds what was changed by hand. The
+  next apply puts each back as the inventory has it.
 - **Stacks removed from the list are stopped.** Their volumes and the data in their directories stay. An empty list
   on a host that runs stacks is refused, since that is more likely a lost variable file than a decision.
 - Private images from registries that want a password. Three variables. Safe to run again.
@@ -45,7 +46,7 @@ every service is healthy. From one server to a fleet, after
 roles:
   - name: zapotocnylubos.compose_app
     src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
-    version: v1.0.1
+    version: v1.0.2
 collections:
   - name: community.docker
     version: 5.4.2
@@ -244,8 +245,17 @@ baseline_firewall_open:
 **Remove a stack:** drop it from the list and apply. Its containers and network go, along with its compose file and
 secrets. Its volumes, the rest of its directory and its dumps stay, for you to delete.
 
-**Remove every stack:** delete the `.compose-app` file in each stack's directory first. The role refuses an empty
-list on a host that runs stacks.
+**Remove every stack:** the role refuses an empty list on a host that runs stacks, since that is more likely a lost
+variable file than a decision. Drop all stacks but one from the list and apply, then remove the last by hand, as the
+role would, and apply the empty list:
+
+```sh
+sudo docker compose --project-directory /srv/shop down
+sudo rm /srv/shop/compose.yml /srv/shop/.compose-app
+sudo rm -r /etc/compose-app/shop
+```
+
+Its volumes, the rest of its directory and its dumps stay, as for any removed stack.
 
 ## Good to know
 
@@ -281,16 +291,22 @@ the fresh hosts and on the converged ones. The tests cover:
 - a stack with a proxy, a job, a database volume, a secret and a bind-mounted directory with a symlinked file;
 - the secret read by a container running as another user, and refused to an unprivileged host user;
 - a rotated secret and a deleted file reaching the stack;
-- a run that fails at the dump, and one whose dump hangs past its timeout, named in the failure, each leaving no
-  partial dump and the containers as they were, and the next run still dumping and recreating;
+- the registry's credentials readable by root only;
+- a run that fails at the dump, one whose dump prints nothing, and one whose dump hangs past its timeout, named in the
+  failure, each leaving no partial dump and the containers as they were, and the next run still dumping and
+  recreating;
 - four deploys of new and old image tags, each after a dump, keeping three, with the data surviving;
 - an upgrade that changes the data and is deployed again, its first dump found and copied aside as above, restored,
   and rolled back;
-- drift checks, clean and with a stopped service;
-- a refused public port, a stack that never becomes healthy (with its logs in the failure), and a refused empty
-  list;
-- a stack another role deploys, which the host-wide list never marks or removes;
+- a stack stopped as a whole, deployed on a new image without a dump;
+- drift checks, clean, and with a stopped, removed and replaced container, an edited compose file, secret and file,
+  each reported by check mode and put right by the next apply;
+- a refused public port and `network_mode: host`, a compose file naming another project, a `.env` file, a stack that
+  never becomes healthy (with its logs in the failure), and a refused empty list;
+- a stack another role deploys, which the host-wide list never marks or removes, and one of a listed stack's name,
+  refused;
 - removing a stack while keeping its data, and logging out of a registry;
+- removing the last stack by hand as above, then applying an empty list;
 - at the end, past twice the health interval, every container healthy or a job exited with 0, none restarted and
   none killed for memory.
 

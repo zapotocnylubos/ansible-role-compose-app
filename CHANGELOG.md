@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.2 (2026-12-21)
+
+- A compose file whose `name:` is not the stack's name is refused, as the README has always said. It used to be
+  deployed under the stack's name, while the dump, run in the stack's directory, looked for the file's own project. A
+  running stack whose compose file names another project now fails its deploy: set the compose file's `name:` to the
+  stack's name, and the same containers and volumes go on. Renaming the stack instead deploys it afresh on new, empty
+  volumes. Every other stack is left as it is.
+- The README's way to remove every stack works: the last one is removed by hand, as the role would, before the empty
+  list is applied, and the refusal of an empty list says so. Deleting its `.compose-app` file alone, as the README
+  and the refusal used to say, left it running.
+- The README says what drift check mode reports, a stopped, removed or replaced container among it, and that the next
+  apply puts it right. The tests now cover each case, an empty dump, `network_mode: host`, a `.env` file, a misnamed
+  compose file, and a stack of a listed stack's name.
+- The upgrade itself changes nothing on a running host whose compose files carry their stack's name.
+
 ## 1.0.1 (2026-12-20)
 
 - A dump still running after an hour is stopped and fails the deploy, naming the stack; a hung dump used to hold the

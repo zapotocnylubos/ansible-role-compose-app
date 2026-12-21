@@ -13,6 +13,15 @@ services:
     ports:
       - 0.0.0.0:9000:80
 
+  # Not the proxy, yet on the host's network, where every port it opens is open on every address.
+  hostnet:
+    image: {{ registry }}/molecule/busybox:1.0
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - sleep
+      - "1000000"
+
 networks:
   default:
     name: bad

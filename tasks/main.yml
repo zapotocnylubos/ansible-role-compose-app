@@ -40,8 +40,8 @@
     that:
       - compose_app_stacks | length > 0 or compose_app_deployed | length == 0
     fail_msg: >-
-      compose_app_stacks is empty on a host running {{ compose_app_deployed | join(', ') }}. To remove them all, delete
-      their .compose-app files first, which the role would otherwise stop them by.
+      compose_app_stacks is empty on a host running {{ compose_app_deployed | join(', ') }}. To remove them all, drop
+      all but one from the list and apply, then remove the last by hand as the README's Remove every stack says.
     quiet: true
 
 - name: Log in to the registries

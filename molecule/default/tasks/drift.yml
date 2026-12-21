@@ -1,0 +1,47 @@
+---
+# One change made by hand: a scheduled --check reports it, and the next apply puts the stack back as the inventory
+# has it. Included by verify.yml with drift set to the case's name and command.
+- name: Change the stack by hand, {{ drift.name }}
+  ansible.builtin.shell: "{{ drift.command }}"
+  args:
+    executable: /bin/bash
+  changed_when: true
+
+- name: Run the converge in check mode, {{ drift.name }}
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command: "{{ playbook }}"
+  register: verify_drift
+  changed_when: false
+
+- name: Check that the check reports it, {{ drift.name }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        verify_drift.stdout is search(inventory_hostname ~ ' +: ok=[0-9]+ +changed=[1-9]')
+    fail_msg: "{{ verify_drift.stdout_lines[-12:] }}"
+    quiet: true
+
+- name: Apply the role, {{ drift.name }}
+  ansible.builtin.include_role:
+    name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+
+- name: Read the stack after the apply, {{ drift.name }}
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    docker compose --project-name shop ps --format '{{ '{{' }}.Service{{ '}}' }} {{ '{{' }}.Image{{ '}}' }} {{ '{{' }}.Health{{ '}}' }}'
+    proxy database | sed 's/ [^ ]*:/ /' | sort;
+    docker compose --project-name shop exec -T proxy /busybox cat /run/secrets/api_key; echo;
+    docker compose --project-name shop exec -T proxy /busybox wget -q -O - http://127.0.0.1:8080/index.html
+    | grep -c '<h1>shop</h1>'
+  args:
+    executable: /bin/bash
+  register: verify_put_right
+  changed_when: false
+
+- name: Check that the stack is as the inventory has it, {{ drift.name }}
+  ansible.builtin.assert:
+    that:
+      - verify_put_right.stdout_lines == ['database 1.0 healthy', 'proxy 1.0 healthy', 'key-one', '1']
+    fail_msg: "{{ verify_put_right.stdout_lines }}"
+    quiet: true

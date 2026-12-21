@@ -207,10 +207,11 @@
          or compose_app_secret_removed is changed or compose_app_copied is changed or compose_app_files_removed is changed
          or compose_app_caller_changed }}
 
-# no_log: a value placed in environment would be printed with the configuration.
+# no_log: a value placed in environment would be printed with the configuration. Without --project-name, which would
+# override it, the name read is the compose file's own, as a command run in the stack's directory sees it.
 - name: Read the configuration of {{ compose_app_stack.name }}
   ansible.builtin.command: >-
-    docker compose --project-directory {{ compose_app_project }} --project-name {{ compose_app_stack.name }}
+    docker compose --project-directory {{ compose_app_project }}
     --file {{ compose_app_project }}/compose.yml config --format json
   register: compose_app_config
   changed_when: false
@@ -224,7 +225,7 @@
       - (compose_app_config.stdout | from_json).name == compose_app_stack.name
     fail_msg: >-
       The compose file of {{ compose_app_stack.name }} names its project
-      {{ (compose_app_config.stdout | from_json).name }}; it must be {{ compose_app_stack.name }}, the stack's directory.
+      {{ (compose_app_config.stdout | from_json).name }}; set its `name:` to {{ compose_app_stack.name }}, the stack's name.
     quiet: true
   when: compose_app_config is not skipped
 
